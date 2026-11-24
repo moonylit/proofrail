@@ -1,0 +1,264 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RiskVerdict {
+    Allow,
+    Flag,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CaseStatus {
+    Pending,
+    #[serde(rename = "IN_PROGRESS")]
+    InProgress,
+    #[serde(rename = "VERDICT_READY")]
+    VerdictReady,
+    Approved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum LenderDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CheckStatus {
+    Passed,
+    Flagged,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WebSocketEventType {
+    CaseCreated,
+    PdfAnalyzed,
+    IdMaskedUploaded,
+    LivenessAnalyzed,
+    VerdictIssued,
+    LenderDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QrPayload {
+    pub gateway_url: String,
+    pub case_id: String,
+    pub flash_challenge: Vec<String>,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontOutlier {
+    pub page: i64,
+    pub font_name: String,
+    pub font_size: f64,
+    pub bbox: Vec<f64>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceAuditRow {
+    pub row_index: i64,
+    pub date: String,
+    pub description: String,
+    pub amount: f64,
+    pub transaction_type: String,
+    pub previous_balance: f64,
+    pub calculated_balance: f64,
+    pub reported_balance: f64,
+    pub discrepancy: f64,
+    pub is_math_valid: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForensicPdfReport {
+    pub case_id: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub tampering_detected: bool,
+    pub producer_check_passed: bool,
+    pub pdf_producer: String,
+    pub font_outliers: Vec<FontOutlier>,
+    pub math_audit_passed: bool,
+    pub balance_rows: Vec<BalanceAuditRow>,
+    pub annotated_pages: Vec<String>,
+    pub risk_score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasons: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LivenessReport {
+    pub case_id: String,
+    pub passed: bool,
+    pub face_detected: bool,
+    pub reflection_confidence: f64,
+    pub expected_sequence: Vec<String>,
+    pub detected_sequence: Vec<String>,
+    pub risk_score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasons: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdMaskingReport {
+    pub case_id: String,
+    pub sha256: String,
+    pub dpdp_compliant: bool,
+    pub masked_attributes: Vec<String>,
+    pub face_preserved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustTokenHeader {
+    pub alg: String,
+    pub typ: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfForensicsCheck {
+    pub status: CheckStatus,
+    pub producer_match: bool,
+    pub outliers_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BalanceAuditCheck {
+    pub status: CheckStatus,
+    pub rows_evaluated: usize,
+    pub math_violations: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdRedactionCheck {
+    pub status: CheckStatus,
+    pub dpdp_redacted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LivenessCheck {
+    pub status: CheckStatus,
+    pub sequence_verified: bool,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustTokenChecks {
+    pub pdf_forensics: PdfForensicsCheck,
+    pub balance_audit: BalanceAuditCheck,
+    pub id_redaction: IdRedactionCheck,
+    pub liveness: LivenessCheck,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustTokenHashes {
+    pub pdf_sha256: String,
+    pub id_card_sha256: String,
+    pub liveness_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustTokenPayload {
+    pub issuer: String,
+    pub case_id: String,
+    pub borrower_id: String,
+    pub issued_at: String,
+    pub verdict: RiskVerdict,
+    pub composite_score: f64,
+    pub checks: TrustTokenChecks,
+    pub data_hashes: TrustTokenHashes,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustToken {
+    pub header: TrustTokenHeader,
+    pub payload: TrustTokenPayload,
+    pub signature: String,
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Case {
+    pub id: String,
+    pub borrower_id: String,
+    pub borrower_name: String,
+    pub requested_amount: f64,
+    pub created_at: String,
+    pub status: CaseStatus,
+    pub verdict: Option<RiskVerdict>,
+    pub composite_score: Option<f64>,
+    pub final_decision: Option<LenderDecision>,
+    pub decision_reason: Option<String>,
+    pub decision_timestamp: Option<String>,
+    pub qr_payload: QrPayload,
+    pub pdf_report: Option<ForensicPdfReport>,
+    pub liveness_report: Option<LivenessReport>,
+    pub id_report: Option<IdMaskingReport>,
+    pub trust_token: Option<TrustToken>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCaseRequest {
+    pub borrower_id: String,
+    pub borrower_name: String,
+    pub requested_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListCasesResponse {
+    pub cases: Vec<Case>,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionRequest {
+    pub decision: LenderDecision,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadSampleRequest {
+    pub sample_type: String, // "clean" or "tampered"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadSampleResponse {
+    pub message: String,
+    pub case: Case,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyTrustTokenRequest {
+    pub trust_token: TrustToken,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyTrustTokenResponse {
+    pub is_valid: bool,
+    pub valid: bool,
+    pub issuer: String,
+    pub case_id: String,
+    pub verdict: RiskVerdict,
+    pub signed_at: String,
+    pub verification_notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebSocketMessage {
+    pub event: WebSocketEventType,
+    pub case_id: String,
+    pub timestamp: String,
+    pub payload: serde_json::Value,
+}

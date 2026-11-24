@@ -27,6 +27,7 @@ secrets/
 storage/uploads/
 storage/reports/
 storage/annotated/
+services/gateway/data/
 
 # Python (Services/Forensics)
 __pycache__/
