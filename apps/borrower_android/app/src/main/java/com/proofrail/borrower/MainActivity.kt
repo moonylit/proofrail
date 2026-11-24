@@ -38,6 +38,8 @@ import androidx.navigation.compose.rememberNavController
 import com.proofrail.borrower.screens.CompletionScreen
 import com.proofrail.borrower.screens.DocumentUploadScreen
 import com.proofrail.borrower.screens.FlashLivenessScreen
+import com.proofrail.borrower.screens.QrPayloadParser
+import com.proofrail.borrower.screens.QrPayloadResult
 import com.proofrail.borrower.screens.QrScanScreen
 import com.proofrail.borrower.ui.theme.BackgroundCanvas
 import com.proofrail.borrower.ui.theme.BorrowerTheme
@@ -56,13 +58,14 @@ sealed class Screen(val route: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val deepLinkPayload = intent?.data?.toString()?.let { QrPayloadParser.parse(it) }
         setContent {
             BorrowerTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    BorrowerApp()
+                    BorrowerApp(initialPayload = deepLinkPayload)
                 }
             }
         }
@@ -70,7 +73,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun BorrowerApp() {
+fun BorrowerApp(initialPayload: QrPayloadResult? = null) {
     val context = LocalContext.current
     val navController = rememberNavController()
 
@@ -97,10 +100,20 @@ fun BorrowerApp() {
     }
 
     // Shared Session State
-    var activeGatewayUrl by remember { mutableStateOf("http://10.0.2.2:4000") }
-    var activeCaseId by remember { mutableStateOf("") }
+    var activeGatewayUrl by remember {
+        mutableStateOf(initialPayload?.gatewayUrl ?: "http://10.0.2.2:4000")
+    }
+    var activeCaseId by remember {
+        mutableStateOf(initialPayload?.caseId ?: "")
+    }
     var activeChallengeColors by remember {
-        mutableStateOf(listOf("#00FF00", "#0066FF", "#FF00AA"))
+        mutableStateOf(
+            if (initialPayload != null && initialPayload.flashChallenge.isNotEmpty()) {
+                initialPayload.flashChallenge
+            } else {
+                listOf("#00FF00", "#0066FF", "#FF00AA")
+            }
+        )
     }
 
     if (!hasCameraPermission) {
@@ -140,9 +153,15 @@ fun BorrowerApp() {
         return
     }
 
+    val startDest = if (initialPayload != null && initialPayload.caseId.isNotBlank()) {
+        Screen.DocumentUpload.route
+    } else {
+        Screen.QrScan.route
+    }
+
     NavHost(
         navController = navController,
-        startDestination = Screen.QrScan.route
+        startDestination = startDest
     ) {
         composable(Screen.QrScan.route) {
             QrScanScreen(

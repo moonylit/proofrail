@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:lender_dashboard/models/case_models.dart';
 import 'package:lender_dashboard/models/governance_models.dart';
 import 'package:lender_dashboard/screens/dashboard_screen.dart';
+import 'package:lender_dashboard/screens/mobile_borrower_screen.dart';
 import 'package:lender_dashboard/screens/workspace_shell.dart';
 import 'package:lender_dashboard/services/gateway_client.dart';
 
@@ -618,6 +619,102 @@ void main() {
       await tester.tap(find.text('Cases'));
       await tester.pumpAndSettle();
       expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
+    });
+  });
+
+  group('Mobile Borrower Portal & QR URL Tests', () {
+    test('parses qr_url and lan_url in QrPayload and Case', () {
+      final json = {
+        'gateway_url': 'http://10.176.203.34:4000',
+        'case_id': 'test-case-123',
+        'flash_challenge': ['#00FF00', '#0066FF', '#FF00AA'],
+        'expires_at': '2026-11-25T12:00:00Z',
+        'qr_url': 'http://10.176.203.34:4000/#/verify/test-case-123',
+        'lan_url': 'http://10.176.203.34:4000',
+      };
+      final qr = QrPayload.fromJson(json);
+      expect(qr.qrUrl, 'http://10.176.203.34:4000/#/verify/test-case-123');
+      expect(qr.lanUrl, 'http://10.176.203.34:4000');
+      expect(qr.toQrString(), 'http://10.176.203.34:4000/#/verify/test-case-123');
+
+      final caseJson = {
+        'id': 'test-case-123',
+        'borrower_id': 'BOR-101',
+        'borrower_name': 'Meera Joshi',
+        'requested_amount': 75000.0,
+        'created_at': '2026-11-25T01:00:00Z',
+        'status': 'PENDING',
+        'qr_payload': json,
+        'lan_url': 'http://10.176.203.34:4000',
+        'qr_url': 'http://10.176.203.34:4000/#/verify/test-case-123',
+      };
+      final c = Case.fromJson(caseJson);
+      expect(c.qrUrl, 'http://10.176.203.34:4000/#/verify/test-case-123');
+      expect(c.lanUrl, 'http://10.176.203.34:4000');
+    });
+
+    testWidgets('renders MobileBorrowerScreen with 3 steps and status', (tester) async {
+      final mockCase = Case(
+        id: 'test-case-mobile-1',
+        borrowerId: 'BOR-200',
+        borrowerName: 'Priya Verma',
+        requestedAmount: 120000.0,
+        createdAt: '2026-11-25T01:00:00Z',
+        status: CaseStatus.pending,
+        qrPayload: QrPayload(
+          gatewayUrl: 'http://127.0.0.1:4000',
+          caseId: 'test-case-mobile-1',
+          flashChallenge: ['#00FF00', '#0066FF', '#FF00AA'],
+          expiresAt: '2026-11-25T12:00:00Z',
+          qrUrl: 'http://127.0.0.1:4000/#/verify/test-case-mobile-1',
+          lanUrl: 'http://127.0.0.1:4000',
+        ),
+      );
+
+      final client = MockClient((req) async {
+        if (req.url.path.contains('/health')) {
+          return http.Response(
+            jsonEncode({
+              'status': 'ok',
+              'lan_url': 'http://10.176.203.34:4000',
+            }),
+            200,
+          );
+        }
+        if (req.url.path.contains('/cases/test-case-mobile-1')) {
+          return http.Response(jsonEncode(mockCase.toJson()), 200);
+        }
+        return http.Response('{"error":"not found"}', 404);
+      });
+
+      final gatewayClient = GatewayClient(httpClient: client);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MobileBorrowerScreen(
+            caseId: 'test-case-mobile-1',
+            gatewayClient: gatewayClient,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('PROOFRAIL'), findsOneWidget);
+      expect(find.text('BORROWER PORTAL'), findsOneWidget);
+      expect(find.text('Verification for Priya Verma'), findsOneWidget);
+      expect(find.textContaining('test-case-mobile-1'), findsOneWidget);
+
+      expect(find.text('Bank Statement (PDF)'), findsOneWidget);
+      expect(find.text('Choose Bank Statement PDF'), findsOneWidget);
+
+      expect(find.text('Government ID Document'), findsOneWidget);
+      expect(find.text('Take Photo or Upload ID Image'), findsOneWidget);
+
+      expect(find.text('Live Selfie Verification'), findsOneWidget);
+      expect(find.text('Start Web Camera Liveness'), findsOneWidget);
+      expect(find.text('Open in App'), findsOneWidget);
+      expect(find.text('Download .apk'), findsOneWidget);
     });
   });
 }

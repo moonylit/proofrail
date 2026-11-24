@@ -89,38 +89,133 @@ data class QrPayloadResult(
 
 object QrPayloadParser {
     /**
-     * Parses the JSON payload encoded in the Lender Dashboard QR code.
-     * Matches schema: { "gateway_url": "...", "case_id": "...", "flash_challenge": [...] }
+     * Parses the payload from QR codes or deep links.
+     * Supports:
+     * 1. Web URL: http(s)://<host>:<port>/#/verify/<caseId> or /verify/<caseId>
+     * 2. Deep Link: proofrail://verify?gateway=<url>&case_id=<id> or proofrail://verify/<caseId>?gateway=<url>
+     * 3. Legacy JSON: { "gateway_url": "...", "case_id": "...", "flash_challenge": [...] }
      */
-    fun parse(rawJson: String): QrPayloadResult? {
-        return try {
-            val trimmed = rawJson.trim()
-            val obj = JSONObject(trimmed)
-            val gatewayUrl = obj.getString("gateway_url").trimEnd('/')
-            val caseId = obj.getString("case_id").trim()
+    fun parse(rawInput: String): QrPayloadResult? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
 
-            val challengeList = mutableListOf<String>()
-            val challengeArray = obj.optJSONArray("flash_challenge")
-            if (challengeArray != null) {
-                for (i in 0 until challengeArray.length()) {
-                    challengeList.add(challengeArray.getString(i))
+        // 1. Try JSON payload
+        if (trimmed.startsWith("{")) {
+            try {
+                val obj = JSONObject(trimmed)
+                val gatewayUrl = obj.getString("gateway_url").trimEnd('/')
+                val caseId = obj.getString("case_id").trim()
+
+                val challengeList = mutableListOf<String>()
+                val challengeArray = obj.optJSONArray("flash_challenge")
+                if (challengeArray != null) {
+                    for (i in 0 until challengeArray.length()) {
+                        challengeList.add(challengeArray.getString(i))
+                    }
                 }
-            }
-            if (challengeList.isEmpty()) {
-                challengeList.addAll(listOf("#00FF00", "#0066FF", "#FF00AA"))
-            }
+                if (challengeList.isEmpty()) {
+                    challengeList.addAll(listOf("#00FF00", "#0066FF", "#FF00AA"))
+                }
 
-            val expiresAt = obj.optString("expires_at", null)
+                val expiresAt = obj.optString("expires_at", null)
 
-            QrPayloadResult(
-                gatewayUrl = gatewayUrl,
-                caseId = caseId,
-                flashChallenge = challengeList,
-                expiresAt = expiresAt
-            )
-        } catch (_: Exception) {
-            null
+                return QrPayloadResult(
+                    gatewayUrl = gatewayUrl,
+                    caseId = caseId,
+                    flashChallenge = challengeList,
+                    expiresAt = expiresAt
+                )
+            } catch (_: Exception) {
+                // Not valid JSON
+            }
         }
+
+        // 2. Try proofrail:// deep link
+        // e.g. proofrail://verify?gateway=http://192.168.1.5:4000&case_id=abc-123
+        // or proofrail://verify/abc-123?gateway=http://192.168.1.5:4000
+        if (trimmed.startsWith("proofrail://verify", ignoreCase = true)) {
+            try {
+                val uri = java.net.URI(trimmed)
+                val queryMap = parseQueryString(uri.rawQuery)
+                var caseId = queryMap["case_id"] ?: queryMap["id"] ?: queryMap["caseId"]
+                if (caseId.isNullOrBlank()) {
+                    val path = uri.path ?: ""
+                    val cleanPath = path.trim().trim('/')
+                    if (cleanPath.isNotEmpty()) {
+                        caseId = cleanPath
+                    }
+                }
+                val gw = queryMap["gateway"] ?: queryMap["gateway_url"] ?: queryMap["gw"] ?: "http://10.0.2.2:4000"
+                if (!caseId.isNullOrBlank()) {
+                    return QrPayloadResult(
+                        gatewayUrl = gw.trimEnd('/'),
+                        caseId = caseId.trim(),
+                        flashChallenge = listOf("#00FF00", "#0066FF", "#FF00AA"),
+                        expiresAt = null
+                    )
+                }
+            } catch (_: Exception) {
+                // Fall through
+            }
+        }
+
+        // 3. Try HTTP / HTTPS URL
+        // e.g. http://192.168.1.5:4000/#/verify/abc-123 or http://192.168.1.5:4000/verify/abc-123
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            try {
+                val uri = java.net.URI(trimmed)
+                val scheme = uri.scheme ?: "http"
+                val host = uri.host ?: "10.0.2.2"
+                val port = uri.port
+                val gatewayUrl = if (port != -1) "$scheme://$host:$port" else "$scheme://$host"
+
+                var caseId: String? = null
+                val fragment = uri.fragment // e.g. /verify/abc-123
+                if (!fragment.isNullOrBlank()) {
+                    val cleanFrag = fragment.trim().removePrefix("/")
+                    if (cleanFrag.startsWith("verify/")) {
+                        caseId = cleanFrag.removePrefix("verify/").split('?').first().trimEnd('/')
+                    }
+                }
+
+                if (caseId.isNullOrBlank()) {
+                    val path = uri.path ?: ""
+                    if (path.contains("/verify/")) {
+                        caseId = path.substringAfter("/verify/").split('?').first().trimEnd('/')
+                    } else {
+                        val queryMap = parseQueryString(uri.rawQuery)
+                        caseId = queryMap["case_id"] ?: queryMap["id"]
+                    }
+                }
+
+                if (!caseId.isNullOrBlank()) {
+                    return QrPayloadResult(
+                        gatewayUrl = gatewayUrl,
+                        caseId = caseId.trim(),
+                        flashChallenge = listOf("#00FF00", "#0066FF", "#FF00AA"),
+                        expiresAt = null
+                    )
+                }
+            } catch (_: Exception) {
+                // Fall through
+            }
+        }
+
+        return null
+    }
+
+    private fun parseQueryString(query: String?): Map<String, String> {
+        if (query.isNullOrBlank()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val key = pair.substring(0, idx).trim()
+                val value = pair.substring(idx + 1).trim()
+                result[key] = value
+            }
+        }
+        return result
     }
 }
 

@@ -29,11 +29,65 @@ use routes::trust::*;
 use routes::webhooks::*;
 use ws::{ws_case_handler, ws_feed_handler, WsHub};
 
-async fn health_check() -> Json<serde_json::Value> {
+pub fn detect_lan_ip() -> String {
+    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if socket.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = socket.local_addr() {
+                let ip = addr.ip();
+                if !ip.is_loopback() && ip.is_ipv4() {
+                    return ip.to_string();
+                }
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+async fn health_check(axum::extract::State(state): axum::extract::State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "status": "ok",
-        "service": "proofrail-gateway"
+        "service": "proofrail-gateway",
+        "lan_ip": state.lan_ip,
+        "lan_url": state.lan_url,
+        "gateway_url": state.gateway_url
     }))
+}
+
+async fn download_borrower_apk() -> Result<axum::response::Response, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    let apk_candidates = [
+        PathBuf::from("apps/borrower_android/app/build/outputs/apk/debug/app-debug.apk"),
+        PathBuf::from("../apps/borrower_android/app/build/outputs/apk/debug/app-debug.apk"),
+        PathBuf::from("../../apps/borrower_android/app/build/outputs/apk/debug/app-debug.apk"),
+        PathBuf::from("apps/borrower_android/app/build/outputs/apk/release/app-release-unsigned.apk"),
+        PathBuf::from("../../apps/borrower_android/app/build/outputs/apk/release/app-release-unsigned.apk"),
+    ];
+    let found = apk_candidates.into_iter().find(|p| p.exists());
+    match found {
+        Some(path) => {
+            let bytes = tokio::fs::read(&path).await.map_err(|e| {
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()})))
+            })?;
+            let body = axum::body::Body::from(bytes);
+            let response = axum::response::Response::builder()
+                .status(axum::http::StatusCode::OK)
+                .header(axum::http::header::CONTENT_TYPE, "application/vnd.android.package-archive")
+                .header(
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"proofrail-borrower.apk\"",
+                )
+                .body(body)
+                .map_err(|e| {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()})))
+                })?;
+            Ok(response)
+        }
+        None => Err((
+            axum::http::StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "Android APK not found. Build it with './gradlew.bat assembleDebug' in apps/borrower_android."
+            })),
+        )),
+    }
 }
 
 pub fn create_router(state: AppState) -> Router {
@@ -44,8 +98,9 @@ pub fn create_router(state: AppState) -> Router {
 
     let upload_dir = state.upload_dir.clone();
 
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(health_check))
+        .route("/download/borrower.apk", get(download_borrower_apk))
         // Lender routes
         .route("/cases", post(create_case).get(list_cases))
         .route("/cases/:id", get(get_case_by_id))
@@ -82,9 +137,19 @@ pub fn create_router(state: AppState) -> Router {
         .route("/ws/lender", get(ws_feed_handler))
         // Static file serving for uploads and annotated images
         .nest_service("/static", ServeDir::new(&upload_dir))
-        .nest_service("/uploads", ServeDir::new(&upload_dir))
-        .layer(cors)
-        .with_state(state)
+        .nest_service("/uploads", ServeDir::new(&upload_dir));
+
+    let web_candidates = [
+        PathBuf::from("apps/lender_dashboard/build/web"),
+        PathBuf::from("../apps/lender_dashboard/build/web"),
+        PathBuf::from("../../apps/lender_dashboard/build/web"),
+    ];
+    if let Some(web_dir) = web_candidates.into_iter().find(|p| p.exists() && p.join("index.html").exists()) {
+        info!("Serving Flutter Web Dashboard and Borrower Portal from {:?}", web_dir);
+        router = router.fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true));
+    }
+
+    router.layer(cors).with_state(state)
 }
 
 #[tokio::main]
@@ -125,6 +190,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let gateway_url = std::env::var("GATEWAY_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:4000".to_string());
 
+    let lan_ip = detect_lan_ip();
+    let lan_url = std::env::var("LAN_URL")
+        .unwrap_or_else(|_| format!("http://{}:4000", lan_ip));
+    info!("Detected host LAN IPv4: {} (LAN URL: {})", lan_ip, lan_url);
+
     let state = AppState {
         db: pool,
         crypto,
@@ -133,6 +203,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         forensics_url,
         gateway_url,
         upload_dir,
+        lan_ip,
+        lan_url,
     };
 
     let app = create_router(state);
@@ -164,6 +236,8 @@ mod tests {
             case_id: case_id.clone(),
             flash_challenge: vec!["#00FF00".to_string(), "#0066FF".to_string(), "#FF00AA".to_string()],
             expires_at: "2026-11-25T12:00:00Z".to_string(),
+            qr_url: Some(format!("http://127.0.0.1:4000/#/verify/{}", case_id)),
+            lan_url: Some("http://127.0.0.1:4000".to_string()),
         };
 
         let case = Case {
@@ -187,6 +261,8 @@ mod tests {
             trust_token: None,
             cross_doc_consistency: None,
             score_breakdown: vec![],
+            lan_url: Some("http://127.0.0.1:4000".to_string()),
+            qr_url: Some(format!("http://127.0.0.1:4000/#/verify/{}", case_id)),
         };
 
         db::insert_case(&pool, &case).await.expect("insert_case failed");

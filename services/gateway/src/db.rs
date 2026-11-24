@@ -252,6 +252,8 @@ async fn build_full_case(
         final_decision,
         decision_reason,
         decision_timestamp,
+        lan_url: qr_payload.lan_url.clone(),
+        qr_url: qr_payload.qr_url.clone(),
         qr_payload,
         cross_doc_consistency: pdf_report.as_ref().and_then(|p| p.cross_doc_consistency.clone()),
         pdf_report,
