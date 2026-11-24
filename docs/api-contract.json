@@ -1,0 +1,702 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProofRail API and Data Contract Specification",
+  "version": "1.0.0",
+  "description": "Canonical contract specification for ProofRail polyglot services: Rust Gateway, Python Forensics Worker, Flutter Lender Dashboard, and Kotlin Borrower Android App.",
+  "service_ports": {
+    "gateway_rust": 4000,
+    "forensics_python": 8000,
+    "lender_dashboard_flutter": "Dynamic / Desktop native / Web 3000",
+    "borrower_android_kotlin": "Mobile device / Emulator connecting to Gateway :4000"
+  },
+  "definitions": {
+    "RiskVerdict": {
+      "type": "string",
+      "enum": ["ALLOW", "FLAG", "BLOCK"],
+      "description": "Automated composite fraud verdict. ALLOW = pristine verification; FLAG = suspicious anomalies requiring human underwriter review; BLOCK = hard forgery, balance math failure, or liveness spoof detected."
+    },
+    "CaseStatus": {
+      "type": "string",
+      "enum": ["PENDING", "IN_PROGRESS", "VERDICT_READY", "APPROVED", "REJECTED"],
+      "description": "Lifecycle state of a loan KYC and income verification case."
+    },
+    "LenderDecision": {
+      "type": "string",
+      "enum": ["APPROVE", "REJECT"],
+      "description": "Final underwriter judgment."
+    },
+    "CheckStatus": {
+      "type": "string",
+      "enum": ["PASSED", "FLAGGED", "FAILED"]
+    },
+    "WebSocketEventType": {
+      "type": "string",
+      "enum": [
+        "CASE_CREATED",
+        "PDF_ANALYZED",
+        "ID_MASKED_UPLOADED",
+        "LIVENESS_ANALYZED",
+        "VERDICT_ISSUED",
+        "LENDER_DECISION"
+      ]
+    },
+    "QrPayload": {
+      "type": "object",
+      "required": ["gateway_url", "case_id", "flash_challenge", "expires_at"],
+      "properties": {
+        "gateway_url": {
+          "type": "string",
+          "format": "uri",
+          "example": "http://192.168.1.15:4000"
+        },
+        "case_id": {
+          "type": "string",
+          "format": "uuid",
+          "example": "d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0"
+        },
+        "flash_challenge": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^#[0-9A-Fa-f]{6}$"
+          },
+          "minItems": 3,
+          "maxItems": 5,
+          "example": ["#00FF00", "#0066FF", "#FF00AA"]
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time",
+          "example": "2026-11-24T16:00:00Z"
+        }
+      }
+    },
+    "FontOutlier": {
+      "type": "object",
+      "required": ["page", "font_name", "font_size", "bbox", "text"],
+      "properties": {
+        "page": { "type": "integer", "minimum": 1 },
+        "font_name": { "type": "string", "example": "Helvetica-Bold" },
+        "font_size": { "type": "number", "example": 10.5 },
+        "bbox": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "[x0, y0, x1, y1] coordinates in PDF points",
+          "example": [120.5, 450.2, 230.1, 462.8]
+        },
+        "text": { "type": "string", "example": "95,000.00" }
+      }
+    },
+    "BalanceAuditRow": {
+      "type": "object",
+      "required": [
+        "row_index",
+        "date",
+        "description",
+        "amount",
+        "transaction_type",
+        "previous_balance",
+        "calculated_balance",
+        "reported_balance",
+        "discrepancy",
+        "is_math_valid"
+      ],
+      "properties": {
+        "row_index": { "type": "integer" },
+        "date": { "type": "string", "example": "2026-10-15" },
+        "description": { "type": "string", "example": "SALARY CREDIT - ACME CORP" },
+        "amount": { "type": "number", "example": 95000.0 },
+        "transaction_type": { "type": "string", "enum": ["CREDIT", "DEBIT"] },
+        "previous_balance": { "type": "number", "example": 15200.5 },
+        "calculated_balance": { "type": "number", "example": 110200.5 },
+        "reported_balance": { "type": "number", "example": 190200.5 },
+        "discrepancy": { "type": "number", "example": 80000.0 },
+        "is_math_valid": { "type": "boolean", "example": false }
+      }
+    },
+    "ForensicPdfReport": {
+      "type": "object",
+      "required": [
+        "case_id",
+        "file_name",
+        "sha256",
+        "tampering_detected",
+        "producer_check_passed",
+        "pdf_producer",
+        "font_outliers",
+        "math_audit_passed",
+        "balance_rows",
+        "annotated_pages",
+        "risk_score"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "file_name": { "type": "string", "example": "bank_statement.pdf" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "tampering_detected": { "type": "boolean" },
+        "producer_check_passed": { "type": "boolean" },
+        "pdf_producer": { "type": "string", "example": "iText 7.1.15 / ReportLab 3.5.21" },
+        "font_outliers": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/FontOutlier" }
+        },
+        "math_audit_passed": { "type": "boolean" },
+        "balance_rows": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/BalanceAuditRow" }
+        },
+        "annotated_pages": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Relative URLs to rendered PNG pages highlighting red-boxed tampering",
+          "example": ["/static/annotated/d3b07384_page_1.png"]
+        },
+        "risk_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "0 = pristine safe, 100 = blatant fraud",
+          "example": 92.5
+        }
+      }
+    },
+    "LivenessReport": {
+      "type": "object",
+      "required": [
+        "case_id",
+        "passed",
+        "face_detected",
+        "reflection_confidence",
+        "expected_sequence",
+        "detected_sequence",
+        "risk_score"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "passed": { "type": "boolean" },
+        "face_detected": { "type": "boolean" },
+        "reflection_confidence": { "type": "number", "minimum": 0, "maximum": 1.0, "example": 0.94 },
+        "expected_sequence": {
+          "type": "array",
+          "items": { "type": "string" },
+          "example": ["#00FF00", "#0066FF", "#FF00AA"]
+        },
+        "detected_sequence": {
+          "type": "array",
+          "items": { "type": "string" },
+          "example": ["#00FF00", "#0066FF", "#FF00AA"]
+        },
+        "risk_score": { "type": "number", "minimum": 0, "maximum": 100, "example": 5.0 }
+      }
+    },
+    "IdMaskingReport": {
+      "type": "object",
+      "required": [
+        "case_id",
+        "sha256",
+        "dpdp_compliant",
+        "masked_attributes",
+        "face_preserved"
+      ],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "dpdp_compliant": { "type": "boolean", "example": true },
+        "masked_attributes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "example": ["AADHAAR_FIRST_8_DIGITS", "QR_CODE_DATA"]
+        },
+        "face_preserved": { "type": "boolean", "example": true }
+      }
+    },
+    "TrustToken": {
+      "type": "object",
+      "required": ["header", "payload", "signature", "public_key"],
+      "properties": {
+        "header": {
+          "type": "object",
+          "required": ["alg", "typ"],
+          "properties": {
+            "alg": { "type": "string", "enum": ["Ed25519"] },
+            "typ": { "type": "string", "enum": ["PROOFRAIL-ATT"] }
+          }
+        },
+        "payload": {
+          "type": "object",
+          "required": [
+            "issuer",
+            "case_id",
+            "borrower_id",
+            "issued_at",
+            "verdict",
+            "composite_score",
+            "checks",
+            "data_hashes"
+          ],
+          "properties": {
+            "issuer": { "type": "string", "example": "ProofRail-Gateway-v1" },
+            "case_id": { "type": "string", "format": "uuid" },
+            "borrower_id": { "type": "string", "example": "BOR-84920" },
+            "issued_at": { "type": "string", "format": "date-time" },
+            "verdict": { "$ref": "#/definitions/RiskVerdict" },
+            "composite_score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "checks": {
+              "type": "object",
+              "required": ["pdf_forensics", "balance_audit", "id_redaction", "liveness"],
+              "properties": {
+                "pdf_forensics": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "$ref": "#/definitions/CheckStatus" },
+                    "producer_match": { "type": "boolean" },
+                    "outliers_count": { "type": "integer" }
+                  }
+                },
+                "balance_audit": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "$ref": "#/definitions/CheckStatus" },
+                    "rows_evaluated": { "type": "integer" },
+                    "math_violations": { "type": "integer" }
+                  }
+                },
+                "id_redaction": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "$ref": "#/definitions/CheckStatus" },
+                    "dpdp_redacted": { "type": "boolean" }
+                  }
+                },
+                "liveness": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "$ref": "#/definitions/CheckStatus" },
+                    "sequence_verified": { "type": "boolean" },
+                    "confidence": { "type": "number" }
+                  }
+                }
+              }
+            },
+            "data_hashes": {
+              "type": "object",
+              "required": ["pdf_sha256", "id_card_sha256", "liveness_sha256"],
+              "properties": {
+                "pdf_sha256": { "type": "string" },
+                "id_card_sha256": { "type": "string" },
+                "liveness_sha256": { "type": "string" }
+              }
+            }
+          }
+        },
+        "signature": {
+          "type": "string",
+          "description": "Ed25519 signature over canonical UTF-8 JSON of payload (hex encoded)",
+          "example": "3b2959828461a2938e217d848c4187e1f40954b4f31c26c..."
+        },
+        "public_key": {
+          "type": "string",
+          "description": "Ed25519 public key of the issuing gateway instance (hex encoded)",
+          "example": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        }
+      }
+    },
+    "Case": {
+      "type": "object",
+      "required": [
+        "id",
+        "borrower_id",
+        "borrower_name",
+        "requested_amount",
+        "created_at",
+        "status",
+        "qr_payload"
+      ],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "borrower_id": { "type": "string", "example": "BOR-7721" },
+        "borrower_name": { "type": "string", "example": "Aditya Verma" },
+        "requested_amount": { "type": "number", "example": 250000.0 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "status": { "$ref": "#/definitions/CaseStatus" },
+        "verdict": {
+          "anyOf": [{ "$ref": "#/definitions/RiskVerdict" }, { "type": "null" }]
+        },
+        "composite_score": { "type": ["number", "null"], "example": 87.5 },
+        "final_decision": {
+          "anyOf": [{ "$ref": "#/definitions/LenderDecision" }, { "type": "null" }]
+        },
+        "decision_reason": { "type": ["string", "null"] },
+        "decision_timestamp": { "type": ["string", "null"], "format": "date-time" },
+        "qr_payload": { "$ref": "#/definitions/QrPayload" },
+        "pdf_report": {
+          "anyOf": [{ "$ref": "#/definitions/ForensicPdfReport" }, { "type": "null" }]
+        },
+        "liveness_report": {
+          "anyOf": [{ "$ref": "#/definitions/LivenessReport" }, { "type": "null" }]
+        },
+        "id_report": {
+          "anyOf": [{ "$ref": "#/definitions/IdMaskingReport" }, { "type": "null" }]
+        },
+        "trust_token": {
+          "anyOf": [{ "$ref": "#/definitions/TrustToken" }, { "type": "null" }]
+        }
+      }
+    }
+  },
+  "endpoints": {
+    "gateway": {
+      "lender": [
+        {
+          "path": "/cases",
+          "method": "POST",
+          "summary": "Create new loan application case and initialize verification challenge.",
+          "request_body": {
+            "content_type": "application/json",
+            "schema": {
+              "type": "object",
+              "required": ["borrower_id", "borrower_name", "requested_amount"],
+              "properties": {
+                "borrower_id": { "type": "string" },
+                "borrower_name": { "type": "string" },
+                "requested_amount": { "type": "number", "minimum": 1000 }
+              }
+            }
+          },
+          "responses": {
+            "201": {
+              "description": "Case created successfully.",
+              "schema": { "$ref": "#/definitions/Case" }
+            }
+          }
+        },
+        {
+          "path": "/cases",
+          "method": "GET",
+          "summary": "List all verification cases for lender dashboard.",
+          "parameters": [
+            { "name": "status", "in": "query", "type": "string", "required": false },
+            { "name": "limit", "in": "query", "type": "integer", "required": false, "default": 50 }
+          ],
+          "responses": {
+            "200": {
+              "description": "List of cases.",
+              "schema": {
+                "type": "object",
+                "required": ["cases", "total"],
+                "properties": {
+                  "cases": {
+                    "type": "array",
+                    "items": { "$ref": "#/definitions/Case" }
+                  },
+                  "total": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "path": "/cases/{id}",
+          "method": "GET",
+          "summary": "Retrieve full case dossier including forensic reports, audit logs, and trust token.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "responses": {
+            "200": {
+              "description": "Case details.",
+              "schema": { "$ref": "#/definitions/Case" }
+            },
+            "404": { "description": "Case not found." }
+          }
+        },
+        {
+          "path": "/cases/{id}/decision",
+          "method": "POST",
+          "summary": "Record underwriter decision (Approve / Reject).",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "application/json",
+            "schema": {
+              "type": "object",
+              "required": ["decision"],
+              "properties": {
+                "decision": { "$ref": "#/definitions/LenderDecision" },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Decision recorded.",
+              "schema": { "$ref": "#/definitions/Case" }
+            }
+          }
+        },
+        {
+          "path": "/cases/{id}/load-sample",
+          "method": "POST",
+          "summary": "Demo acceleration endpoint to load clean or tampered sample documents into a case.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "application/json",
+            "schema": {
+              "type": "object",
+              "required": ["sample_type"],
+              "properties": {
+                "sample_type": { "type": "string", "enum": ["clean", "tampered"] }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Sample loaded and analyzed.",
+              "schema": {
+                "type": "object",
+                "required": ["message", "case"],
+                "properties": {
+                  "message": { "type": "string" },
+                  "case": { "$ref": "#/definitions/Case" }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "borrower": [
+        {
+          "path": "/cases/{id}/bank-pdf",
+          "method": "POST",
+          "summary": "Borrower uploads income-proof bank statement PDF.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "multipart/form-data",
+            "form_fields": {
+              "file": { "type": "file", "format": "application/pdf", "required": true }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "PDF forensically analyzed and math audited.",
+              "schema": {
+                "type": "object",
+                "required": ["status", "report", "verdict"],
+                "properties": {
+                  "status": { "type": "string", "example": "ANALYZED" },
+                  "report": { "$ref": "#/definitions/ForensicPdfReport" },
+                  "verdict": { "$ref": "#/definitions/RiskVerdict" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "path": "/cases/{id}/id-card",
+          "method": "POST",
+          "summary": "Borrower uploads on-device DPDP-masked identity document.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "multipart/form-data",
+            "form_fields": {
+              "file": { "type": "file", "format": "image/jpeg,image/png", "required": true },
+              "masked_attributes": {
+                "type": "string",
+                "description": "JSON array string e.g. [\"AADHAAR_FIRST_8_DIGITS\", \"QR_CODE_DATA\"]",
+                "required": true
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Redacted ID stored with audit receipt.",
+              "schema": { "$ref": "#/definitions/IdMaskingReport" }
+            }
+          }
+        },
+        {
+          "path": "/cases/{id}/liveness",
+          "method": "POST",
+          "summary": "Borrower submits color-flash selfie sequence frames for reflection analysis.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "multipart/form-data",
+            "form_fields": {
+              "video": { "type": "file", "format": "video/mp4", "required": false },
+              "frames": { "type": "file", "format": "application/zip", "required": false },
+              "challenge": {
+                "type": "string",
+                "description": "JSON array string e.g. [\"#00FF00\", \"#0066FF\", \"#FF00AA\"]",
+                "required": true
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Liveness reflection analysis complete.",
+              "schema": {
+                "type": "object",
+                "required": ["status", "report", "verdict"],
+                "properties": {
+                  "status": { "type": "string", "example": "ANALYZED" },
+                  "report": { "$ref": "#/definitions/LivenessReport" },
+                  "verdict": { "$ref": "#/definitions/RiskVerdict" }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "trust": [
+        {
+          "path": "/api/v1/trust/verify",
+          "method": "POST",
+          "summary": "Public verification endpoint for Ed25519 Cryptographic Trust Attestation Token.",
+          "request_body": {
+            "content_type": "application/json",
+            "schema": {
+              "type": "object",
+              "required": ["trust_token"],
+              "properties": {
+                "trust_token": { "$ref": "#/definitions/TrustToken" }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "Verification result.",
+              "schema": {
+                "type": "object",
+                "required": [
+                  "is_valid",
+                  "issuer",
+                  "case_id",
+                  "verdict",
+                  "signed_at",
+                  "verification_notes"
+                ],
+                "properties": {
+                  "is_valid": { "type": "boolean" },
+                  "issuer": { "type": "string" },
+                  "case_id": { "type": "string", "format": "uuid" },
+                  "verdict": { "$ref": "#/definitions/RiskVerdict" },
+                  "signed_at": { "type": "string", "format": "date-time" },
+                  "verification_notes": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "internal_forensics_worker": [
+      {
+        "path": "/internal/analyze/pdf",
+        "method": "POST",
+        "summary": "Internal microservice endpoint called strictly by Rust Gateway to analyze bank statement PDF.",
+        "request_body": {
+          "content_type": "multipart/form-data",
+          "form_fields": {
+            "file": { "type": "file", "format": "application/pdf", "required": true },
+            "case_id": { "type": "string", "format": "uuid", "required": true }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Forensic PDF report including font outliers and row-by-row balance audit.",
+            "schema": { "$ref": "#/definitions/ForensicPdfReport" }
+          }
+        }
+      },
+      {
+        "path": "/internal/analyze/liveness",
+        "method": "POST",
+        "summary": "Internal microservice endpoint called strictly by Rust Gateway to verify flash reflections.",
+        "request_body": {
+          "content_type": "multipart/form-data",
+          "form_fields": {
+            "case_id": { "type": "string", "format": "uuid", "required": true },
+            "challenge": { "type": "string", "description": "JSON array of hex colors", "required": true },
+            "video": { "type": "file", "format": "video/mp4", "required": false },
+            "frames": { "type": "file", "format": "application/zip", "required": false }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Liveness analysis report.",
+            "schema": { "$ref": "#/definitions/LivenessReport" }
+          }
+        }
+      }
+    ]
+  },
+  "websocket": {
+    "paths": ["/ws/cases/{id}", "/ws/feed"],
+    "message_format": {
+      "type": "object",
+      "required": ["event", "case_id", "timestamp", "payload"],
+      "properties": {
+        "event": { "$ref": "#/definitions/WebSocketEventType" },
+        "case_id": { "type": "string", "format": "uuid" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "payload": {
+          "type": "object",
+          "description": "Event-specific data payload matching the corresponding report or case state"
+        }
+      }
+    },
+    "events": {
+      "CASE_CREATED": {
+        "description": "Emitted when a lender creates a new case.",
+        "payload_schema": { "$ref": "#/definitions/Case" }
+      },
+      "PDF_ANALYZED": {
+        "description": "Emitted when Python Forensics completes PDF font outlier and balance audit checks.",
+        "payload_schema": { "$ref": "#/definitions/ForensicPdfReport" }
+      },
+      "ID_MASKED_UPLOADED": {
+        "description": "Emitted when borrower submits DPDP on-device masked ID card.",
+        "payload_schema": { "$ref": "#/definitions/IdMaskingReport" }
+      },
+      "LIVENESS_ANALYZED": {
+        "description": "Emitted when color-flash liveness sequence is verified.",
+        "payload_schema": { "$ref": "#/definitions/LivenessReport" }
+      },
+      "VERDICT_ISSUED": {
+        "description": "Emitted when all stages finish and Rust Gateway computes composite verdict & issues Ed25519 Trust Token.",
+        "payload_schema": {
+          "type": "object",
+          "required": ["verdict", "composite_score", "trust_token"],
+          "properties": {
+            "verdict": { "$ref": "#/definitions/RiskVerdict" },
+            "composite_score": { "type": "number" },
+            "trust_token": { "$ref": "#/definitions/TrustToken" }
+          }
+        }
+      },
+      "LENDER_DECISION": {
+        "description": "Emitted when lender approves or rejects the case.",
+        "payload_schema": {
+          "type": "object",
+          "required": ["decision", "reason", "decision_timestamp"],
+          "properties": {
+            "decision": { "$ref": "#/definitions/LenderDecision" },
+            "reason": { "type": ["string", "null"] },
+            "decision_timestamp": { "type": "string", "format": "date-time" }
+          }
+        }
+      }
+    }
+  }
+}
