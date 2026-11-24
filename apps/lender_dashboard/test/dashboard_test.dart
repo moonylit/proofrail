@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lender_dashboard/models/case_models.dart';
+import 'package:lender_dashboard/models/governance_models.dart';
 import 'package:lender_dashboard/screens/dashboard_screen.dart';
 import 'package:lender_dashboard/screens/workspace_shell.dart';
 import 'package:lender_dashboard/services/gateway_client.dart';
@@ -277,8 +278,201 @@ void main() {
     });
   });
 
+  group('Backbone Models (Cashflow, Consistency, Policies, Ledger, Webhooks)', () {
+    test('parses CashflowAnalysis and CircularTransfer', () {
+      final json = {
+        'circular_transfers': [
+          {
+            'counterparty': 'ABC Shell Corp',
+            'credit_date': '2026-10-01',
+            'debit_date': '2026-10-02',
+            'credit_amount': 50000.0,
+            'debit_amount': 49500.0,
+            'gap_days': 1,
+            'note': 'Circular round-trip detected',
+          }
+        ],
+        'window_dressing_detected': true,
+        'salary_reversal_detected': false,
+        'total_inflow': 150000.0,
+        'total_outflow': 140000.0,
+        'round_trip_volume': 50000.0,
+        'round_trip_ratio': 0.333,
+        'cashflow_risk_score': 65.0,
+        'verdict': 'BLOCK',
+        'reasons': ['Circular transfers exceed threshold'],
+      };
+
+      final cf = CashflowAnalysis.fromJson(json);
+      expect(cf.windowDressingDetected, isTrue);
+      expect(cf.circularTransfers.length, 1);
+      expect(cf.circularTransfers.first.counterparty, 'ABC Shell Corp');
+      expect(cf.roundTripVolume, 50000.0);
+      expect(cf.verdict, 'BLOCK');
+
+      final enc = cf.toJson();
+      expect(enc['verdict'], 'BLOCK');
+      expect((enc['circular_transfers'] as List).length, 1);
+    });
+
+    test('parses CrossDocConsistency', () {
+      final json = {
+        'match_score': 42.5,
+        'status': 'MISMATCH',
+        'compared_sources': ['PAN: AARAV PATEL', 'BANK: VIKRAM SHARMA'],
+        'reasons': ['Account holder name does not align with identity card'],
+      };
+
+      final cons = CrossDocConsistency.fromJson(json);
+      expect(cons.matchScore, 42.5);
+      expect(cons.status, 'MISMATCH');
+      expect(cons.comparedSources.length, 2);
+      expect(cons.reasons.first, contains('Account holder name'));
+    });
+
+    test('parses UnderwritingPolicy and PolicyRules', () {
+      final json = {
+        'policy_id': 'strict_nbfc',
+        'name': 'Strict NBFC Profile',
+        'description': 'Zero tolerance policy for NBFC lending',
+        'is_active': true,
+        'rules': {
+          'min_pass_score': 80.0,
+          'review_threshold': 60.0,
+          'math_violation_penalty': 50.0,
+          'whiteout_penalty': 40.0,
+          'incremental_edit_penalty': 30.0,
+          'repeat_submission_penalty': 50.0,
+          'circular_cashflow_penalty': 40.0,
+          'identity_mismatch_penalty': 45.0,
+          'identity_partial_penalty': 20.0,
+          'ela_anomaly_penalty': 30.0,
+          'liveness_failed_penalty': 50.0,
+          'moire_penalty': 25.0,
+          'static_face_penalty': 30.0,
+          'dpdp_noncompliant_penalty': 25.0,
+        },
+      };
+
+      final policy = UnderwritingPolicy.fromJson(json);
+      expect(policy.id, 'strict_nbfc');
+      expect(policy.name, 'Strict NBFC Profile');
+      expect(policy.isActive, isTrue);
+      expect(policy.rules.minPassScore, 80.0);
+      expect(policy.rules.mathViolationPenalty, 50.0);
+    });
+
+    test('parses ChainVerificationResult and CaseAuditResponse', () {
+      final chainJson = {
+        'valid': true,
+        'total_entries': 14,
+        'latest_hash': 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+        'genesis_hash': 'GENESIS',
+        'verified_at': '2026-11-24T18:00:00Z',
+      };
+
+      final chain = ChainVerificationResult.fromJson(chainJson);
+      expect(chain.valid, isTrue);
+      expect(chain.totalEntries, 14);
+
+      final auditJson = {
+        'case_id': 'case-001',
+        'chain_valid': true,
+        'total_entries': 2,
+        'entries': [
+          {
+            'sequence': 1,
+            'timestamp': '2026-11-24T10:00:00Z',
+            'event_type': 'CASE_CREATED',
+            'case_id': 'case-001',
+            'payload_hash': 'hash1',
+            'prev_hash': 'GENESIS',
+            'entry_hash': 'hash2',
+            'metadata': {'actor': 'lender'},
+          }
+        ],
+      };
+
+      final audit = CaseAuditResponse.fromJson(auditJson);
+      expect(audit.chainValid, isTrue);
+      expect(audit.entries.length, 1);
+      expect(audit.entries.first.eventType, 'CASE_CREATED');
+    });
+
+    test('parses WebhookEndpoint and WebhookDelivery', () {
+      final whJson = {
+        'webhook_id': 'whk_123',
+        'url': 'https://example.com/webhook',
+        'events': ['*'],
+        'active': true,
+        'created_at': '2026-11-24T12:00:00Z',
+        'secret': 'sec_abc123',
+        'masked_secret': 'sec_****123',
+      };
+
+      final wh = WebhookEndpoint.fromJson(whJson);
+      expect(wh.id, 'whk_123');
+      expect(wh.url, 'https://example.com/webhook');
+      expect(wh.secret, 'sec_abc123');
+      expect(wh.maskedSecret, 'sec_****123');
+
+      final delJson = {
+        'delivery_id': 'del_456',
+        'webhook_id': 'whk_123',
+        'event': 'TRUST_TOKEN_ISSUED',
+        'case_id': 'case-001',
+        'response_code': 200,
+        'success': true,
+        'signature_header': 't=123,v1=abc',
+        'delivered_at': '2026-11-24T12:01:00Z',
+        'duration_ms': 18,
+      };
+
+      final del = WebhookDelivery.fromJson(delJson);
+      expect(del.id, 'del_456');
+      expect(del.endpointId, 'whk_123');
+      expect(del.success, isTrue);
+      expect(del.durationMs, 18);
+    });
+
+    test('parses RevocationRecord and VerifyTrustTokenResponse with revocation', () {
+      final revJson = {
+        'token_id': 'tok_789',
+        'case_id': 'case-001',
+        'reason': 'Secondary audit mismatch',
+        'revoked_at': '2026-11-24T15:00:00Z',
+        'revoked_by': 'compliance_officer',
+      };
+
+      final rev = RevocationRecord.fromJson(revJson);
+      expect(rev.tokenId, 'tok_789');
+      expect(rev.reason, 'Secondary audit mismatch');
+
+      final verifyJson = {
+        'valid': false,
+        'issuer': 'ProofRail-Gateway-v1',
+        'case_id': 'case-001',
+        'verdict': 'BLOCK',
+        'signed_at': '2026-11-24T10:00:00Z',
+        'verification_notes': 'Token revoked by compliance',
+        'token_id': 'tok_789',
+        'key_id': 'proofrail-ed25519-v1',
+        'policy_id': 'strict_nbfc',
+        'revoked': true,
+        'revocation_reason': 'Secondary audit mismatch',
+        'revoked_at': '2026-11-24T15:00:00Z',
+      };
+
+      final verifyRes = VerifyTrustTokenResponse.fromJson(verifyJson);
+      expect(verifyRes.isValid, isFalse);
+      expect(verifyRes.revoked, isTrue);
+      expect(verifyRes.revocationReason, 'Secondary audit mismatch');
+      expect(verifyRes.policyId, 'strict_nbfc');
+    });
+  });
+
   group('WorkspaceShell Navigation Rail Rendering', () {
-    testWidgets('renders ProofRail sidebar and switches between 4 views',
+    testWidgets('renders ProofRail sidebar and switches between 5 views',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -311,6 +505,65 @@ void main() {
             200,
           );
         }
+        if (request.url.path == '/api/v1/audit/verify-chain') {
+          return http.Response(
+            jsonEncode({
+              'valid': true,
+              'total_entries': 5,
+              'latest_hash': 'abc',
+              'genesis_hash': 'GENESIS',
+              'verified_at': '2026-11-24T12:00:00Z',
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/.well-known/jwks.json') {
+          return http.Response(
+            jsonEncode({
+              'keys': [
+                {
+                  'kty': 'OKP',
+                  'crv': 'Ed25519',
+                  'x': 'abc',
+                  'kid': 'proofrail-ed25519-v1',
+                  'use': 'sig',
+                  'alg': 'EdDSA',
+                }
+              ]
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/api/v1/trust/revocations') {
+          return http.Response(jsonEncode({'revocations': [], 'total': 0}), 200);
+        }
+        if (request.url.path == '/api/v1/policies') {
+          return http.Response(
+            jsonEncode({
+              'active_policy_id': 'balanced_standard',
+              'policies': [
+                {
+                  'policy_id': 'balanced_standard',
+                  'name': 'Balanced Standard',
+                  'description': 'Balanced policy',
+                  'is_active': true,
+                  'rules': {
+                    'min_pass_score': 70.0,
+                    'review_threshold': 50.0,
+                  },
+                }
+              ],
+              'total': 1,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/api/v1/webhooks') {
+          return http.Response(jsonEncode({'endpoints': [], 'total': 0}), 200);
+        }
+        if (request.url.path == '/api/v1/webhooks/deliveries') {
+          return http.Response(jsonEncode({'deliveries': [], 'total': 0}), 200);
+        }
         return http.Response('Not Found', 404);
       });
 
@@ -328,10 +581,11 @@ void main() {
       expect(find.text('PROOFRAIL'), findsOneWidget);
       expect(find.text('UNDERWRITING CONSOLE'), findsOneWidget);
 
-      // Verify 4 Navigation Items
+      // Verify 5 Navigation Items
       expect(find.text('Cases'), findsOneWidget);
       expect(find.text('Analytics'), findsOneWidget);
       expect(find.text('Trust Verifier'), findsOneWidget);
+      expect(find.text('Governance'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
 
       // Verify initial view is Cases (Underwriting Queue)
@@ -345,8 +599,15 @@ void main() {
       // Switch to Trust Verifier view
       await tester.tap(find.text('Trust Verifier'));
       await tester.pumpAndSettle();
-      expect(find.text('STANDALONE TRUST TOKEN AUDITOR'), findsOneWidget);
+      expect(find.text('STANDALONE TRUST TOKEN & AUDIT CONSOLE'), findsOneWidget);
       expect(find.text('Verify Ed25519 Signature'), findsOneWidget);
+
+      // Switch to Governance view
+      await tester.tap(find.text('Governance'));
+      await tester.pumpAndSettle();
+      expect(find.text('INSTITUTIONAL GOVERNANCE & WEBHOOKS'), findsOneWidget);
+      expect(find.text('Policy Engine'), findsOneWidget);
+      expect(find.text('Signed Webhooks'), findsOneWidget);
 
       // Switch to Settings view
       await tester.tap(find.text('Settings'));

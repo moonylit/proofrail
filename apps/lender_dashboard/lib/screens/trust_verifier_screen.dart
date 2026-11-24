@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import '../models/case_models.dart';
+import '../models/governance_models.dart';
 import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
 
@@ -20,16 +21,103 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
   VerifyTrustTokenResponse? _verificationResult;
   String? _parseError;
 
+  // Global Audit Chain
+  bool _isVerifyingChain = false;
+  ChainVerificationResult? _chainResult;
+  String? _chainError;
+
+  // JWKS Discovery
+  bool _isLoadingJwks = false;
+  JwksResponse? _jwksResult;
+  String? _jwksError;
+
+  // Revocations
+  bool _isLoadingRevocations = false;
+  List<RevocationRecord> _revocations = [];
+  String? _revocationsError;
+
   @override
   void initState() {
     super.initState();
     _jsonController = TextEditingController();
+    _fetchChainStatus();
+    _fetchJwks();
+    _fetchRevocations();
   }
 
   @override
   void dispose() {
     _jsonController.dispose();
     super.dispose();
+  }
+
+  Future<void> _fetchChainStatus() async {
+    setState(() {
+      _isVerifyingChain = true;
+      _chainError = null;
+    });
+    try {
+      final res = await widget.gatewayClient.verifyAuditChain();
+      if (mounted) {
+        setState(() {
+          _chainResult = res;
+          _isVerifyingChain = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _chainError = e.toString().replaceFirst('Exception: ', '');
+          _isVerifyingChain = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _fetchJwks() async {
+    setState(() {
+      _isLoadingJwks = true;
+      _jwksError = null;
+    });
+    try {
+      final res = await widget.gatewayClient.getJwks();
+      if (mounted) {
+        setState(() {
+          _jwksResult = res;
+          _isLoadingJwks = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _jwksError = e.toString().replaceFirst('Exception: ', '');
+          _isLoadingJwks = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _fetchRevocations() async {
+    setState(() {
+      _isLoadingRevocations = true;
+      _revocationsError = null;
+    });
+    try {
+      final res = await widget.gatewayClient.getRevocations();
+      if (mounted) {
+        setState(() {
+          _revocations = res;
+          _isLoadingRevocations = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _revocationsError = e.toString().replaceFirst('Exception: ', '');
+          _isLoadingRevocations = false;
+        });
+      }
+    }
   }
 
   Future<void> _loadLatestToken() async {
@@ -46,25 +134,28 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
 
       final tokenJson = signedCase.trustToken!.toJson();
       final prettyString = const JsonEncoder.withIndent('  ').convert(tokenJson);
-      setState(() {
-        _jsonController.text = prettyString;
-        _isLoadingLatest = false;
-      });
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Loaded Trust Token for Case ${signedCase.id}',
-            style: AppTypography.mono(fontSize: 12),
+      if (mounted) {
+        setState(() {
+          _jsonController.text = prettyString;
+          _isLoadingLatest = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Loaded Trust Token for Case ${signedCase.id}',
+              style: AppTypography.mono(fontSize: 12),
+            ),
+            duration: const Duration(seconds: 2),
           ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+        );
+      }
     } catch (e) {
-      setState(() {
-        _isLoadingLatest = false;
-        _parseError = e.toString().replaceFirst('Exception: ', '');
-      });
+      if (mounted) {
+        setState(() {
+          _isLoadingLatest = false;
+          _parseError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
     }
   }
 
@@ -84,7 +175,6 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
     }
 
     if (mutateOneChar) {
-      // Intentionally alter one character in the payload to prove cryptographic rejection
       if (tokenMap.containsKey('payload') && tokenMap['payload'] is Map) {
         final payload = Map<String, dynamic>.from(tokenMap['payload'] as Map);
         final currentBorrower = payload['borrower_id']?.toString() ?? 'BOR-000';
@@ -138,7 +228,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'STANDALONE TRUST TOKEN AUDITOR',
+                        'STANDALONE TRUST TOKEN & AUDIT CONSOLE',
                         style: AppTypography.mono(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
@@ -147,7 +237,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Public Ed25519 signature verification engine for portable cross-lender compliance.',
+                        'Public Ed25519 signature verifier, RFC 7517 JWKS discovery, hash-chained ledger verifier, and token revocation registry.',
                         style: AppTypography.sans(fontSize: 13, color: AppColors.textSecondary),
                       ),
                     ],
@@ -203,7 +293,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                     padding: const EdgeInsets.all(16),
                     child: TextField(
                       controller: _jsonController,
-                      maxLines: 12,
+                      maxLines: 10,
                       style: AppTypography.mono(fontSize: 12, color: AppColors.textPrimary),
                       decoration: InputDecoration(
                         hintText: 'Paste a ProofRail Trust Token JSON here or click "Load Latest Case Token" above...',
@@ -281,7 +371,21 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
             const SizedBox(height: 24),
 
             // Verification Result Card
-            if (_verificationResult != null) _buildResultCard(_verificationResult!),
+            if (_verificationResult != null) ...[
+              _buildResultCard(_verificationResult!),
+              const SizedBox(height: 24),
+            ],
+
+            // Section 2: Global Audit Chain Verifier Card
+            _buildChainVerifierCard(),
+            const SizedBox(height: 24),
+
+            // Section 3: Public JWKS Discovery Card
+            _buildJwksCard(),
+            const SizedBox(height: 24),
+
+            // Section 4: Revocation Registry Table
+            _buildRevocationsCard(),
           ],
         ),
       ),
@@ -289,9 +393,21 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
   }
 
   Widget _buildResultCard(VerifyTrustTokenResponse res) {
-    final isValid = res.isValid;
-    final color = isValid ? AppColors.emerald : AppColors.crimson;
-    final bgColor = isValid ? AppColors.emeraldLight : AppColors.crimsonLight;
+    final isRevoked = res.revoked;
+    final isValid = res.isValid && !isRevoked;
+
+    final color = isRevoked
+        ? AppColors.crimson
+        : (isValid ? AppColors.emerald : AppColors.crimson);
+    final bgColor = isRevoked
+        ? AppColors.crimsonLight
+        : (isValid ? AppColors.emeraldLight : AppColors.crimsonLight);
+
+    final statusText = isRevoked
+        ? 'REVOKED TOKEN — INVALIDATED IN REGISTRY'
+        : (isValid
+            ? 'CRYPTOGRAPHIC SIGNATURE AUTHENTIC'
+            : 'VERIFICATION FAILED — TAMPER DETECTED');
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -306,25 +422,21 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: bgColor,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: color.withValues(alpha: 0.3)),
-                    ),
-                    child: Text(
-                      isValid ? 'CRYPTOGRAPHIC SIGNATURE AUTHENTIC' : 'VERIFICATION FAILED — TAMPER DETECTED',
-                      style: AppTypography.mono(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: color,
-                      ),
-                    ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: color.withValues(alpha: 0.3)),
+                ),
+                child: Text(
+                  statusText,
+                  style: AppTypography.mono(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: color,
                   ),
-                ],
+                ),
               ),
               Text(
                 'RESPONSE: HTTP 200',
@@ -337,10 +449,317 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
           const SizedBox(height: 16),
           _resultRow('ISSUER INSTANCE', res.issuer),
           _resultRow('CASE IDENTIFIER', res.caseId),
+          if (res.tokenId != null) _resultRow('TOKEN IDENTIFIER', res.tokenId!),
+          if (res.keyId != null) _resultRow('KEY IDENTIFIER', res.keyId!),
+          if (res.policyId != null) _resultRow('POLICY PROFILE', res.policyId!),
           _resultRow('EMBEDDED VERDICT', res.verdict.toApiString()),
           _resultRow('SIGNED TIMESTAMP', Formatters.compactDateTime(res.signedAt)),
           _resultRow('CRYPTOGRAPHIC AUDIT NOTES', res.verificationNotes),
+          if (isRevoked) ...[
+            _resultRow('REVOCATION STATUS', 'PERMANENTLY REVOKED'),
+            if (res.revocationReason != null) _resultRow('REVOCATION REASON', res.revocationReason!),
+            if (res.revokedAt != null) _resultRow('REVOCATION TIMESTAMP', Formatters.compactDateTime(res.revokedAt!)),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildChainVerifierCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TAMPER-EVIDENT AUDIT LEDGER CHAIN VERIFIER',
+                      style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Verifies recursive SHA-256 prev_hash links across all system transactions.',
+                      style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: _isVerifyingChain ? null : _fetchChainStatus,
+                icon: _isVerifyingChain
+                    ? const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 14),
+                label: Text('Verify Chain', style: AppTypography.mono(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 16),
+          if (_chainError != null)
+            Text('Error: $_chainError', style: AppTypography.mono(fontSize: 11, color: AppColors.crimson))
+          else if (_chainResult != null) ...[
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: _chainResult!.valid ? AppColors.emeraldLight : AppColors.crimsonLight,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: _chainResult!.valid
+                          ? AppColors.emerald.withValues(alpha: 0.3)
+                          : AppColors.crimson.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(
+                    _chainResult!.valid ? 'CHAIN VALID / INTACT' : 'INTEGRITY COMPROMISED',
+                    style: AppTypography.mono(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _chainResult!.valid ? AppColors.emerald : AppColors.crimson,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Text(
+                  'TOTAL BLOCKS: ${_chainResult!.totalEntries}',
+                  style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                Text(
+                  'Verified: ${Formatters.compactDateTime(_chainResult!.verifiedAt)}',
+                  style: AppTypography.mono(fontSize: 10, color: AppColors.textTertiary),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _resultRow('GENESIS HASH', _chainResult!.genesisHash),
+            _resultRow('LATEST BLOCK HASH', _chainResult!.latestHash),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildJwksCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'RFC 7517 JWKS PUBLIC KEY DISCOVERY',
+                      style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Standard endpoint at /.well-known/jwks.json for third-party loan syndication.',
+                      style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: _isLoadingJwks ? null : _fetchJwks,
+                icon: const Icon(Icons.vpn_key_outlined, size: 14),
+                label: Text('Fetch JWKS', style: AppTypography.mono(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 16),
+          if (_jwksError != null)
+            Text('Error: $_jwksError', style: AppTypography.mono(fontSize: 11, color: AppColors.crimson))
+          else if (_jwksResult != null && _jwksResult!.keys.isNotEmpty) ...[
+            ..._jwksResult!.keys.map((k) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.canvas,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('KID: ${k.kid}',
+                            style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                        const SizedBox(width: 12),
+                        Text('KTY: ${k.kty}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                        const SizedBox(width: 8),
+                        Text('CRV: ${k.crv}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                        const SizedBox(width: 8),
+                        Text('USE: ${k.keyUse}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                        const SizedBox(width: 8),
+                        Text('ALG: ${k.alg}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    _resultRow('PUBLIC KEY (X)', k.x),
+                  ],
+                ),
+              );
+            }),
+          ] else ...[
+            Text('No active public keys discovered.', style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRevocationsCard() {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TRUST TOKEN REVOCATION REGISTRY',
+                      style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Invalidated trust tokens flagged for compliance, fraud, or secondary audit breach.',
+                      style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: _isLoadingRevocations ? null : _fetchRevocations,
+                icon: const Icon(Icons.refresh, size: 14),
+                label: Text('Refresh Registry', style: AppTypography.mono(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 16),
+          if (_revocationsError != null)
+            Text('Error: $_revocationsError', style: AppTypography.mono(fontSize: 11, color: AppColors.crimson))
+          else if (_revocations.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: Text(
+                  'No revoked tokens recorded in registry. All issued tokens are valid.',
+                  style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+                ),
+              ),
+            )
+          else ...[
+            Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.border),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Table(
+                columnWidths: const {
+                  0: FlexColumnWidth(1.8),
+                  1: FlexColumnWidth(1.5),
+                  2: FlexColumnWidth(2.5),
+                  3: FlexColumnWidth(1.4),
+                  4: FlexColumnWidth(1.4),
+                },
+                children: [
+                  TableRow(
+                    decoration: const BoxDecoration(color: AppColors.canvas),
+                    children: [
+                      _th('Token ID'),
+                      _th('Case ID'),
+                      _th('Revocation Reason'),
+                      _th('Revoked At'),
+                      _th('Revoked By'),
+                    ],
+                  ),
+                  ..._revocations.map((r) {
+                    return TableRow(
+                      children: [
+                        _td(r.tokenId, bold: true, color: AppColors.crimson),
+                        _td(r.caseId),
+                        _td(r.reason),
+                        _td(Formatters.compactDateTime(r.revokedAt)),
+                        _td(r.revokedBy),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _th(String label) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Text(
+        label,
+        style: AppTypography.mono(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+      ),
+    );
+  }
+
+  Widget _td(String value, {bool bold = false, Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      child: Text(
+        value,
+        style: AppTypography.mono(
+          fontSize: 10,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+          color: color ?? AppColors.textPrimary,
+        ),
       ),
     );
   }
@@ -361,7 +780,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
           Expanded(
             child: Text(
               value,
-              style: AppTypography.mono(fontSize: 12, color: AppColors.textPrimary),
+              style: AppTypography.mono(fontSize: 11, color: AppColors.textPrimary),
             ),
           ),
         ],
