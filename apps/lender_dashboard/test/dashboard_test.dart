@@ -5,6 +5,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lender_dashboard/models/case_models.dart';
 import 'package:lender_dashboard/screens/dashboard_screen.dart';
+import 'package:lender_dashboard/screens/workspace_shell.dart';
 import 'package:lender_dashboard/services/gateway_client.dart';
 
 void main() {
@@ -121,7 +122,6 @@ void main() {
       expect(parsed.idReport!.dpdpCompliant, isTrue);
       expect(parsed.trustToken!.header.alg, 'Ed25519');
 
-      // Test round-trip serialization
       final encoded = parsed.toJson();
       expect(encoded['status'], 'VERDICT_READY');
       expect(encoded['verdict'], 'ALLOW');
@@ -194,9 +194,8 @@ void main() {
   });
 
   group('DashboardScreen Widget Rendering', () {
-    testWidgets('renders KPI cards and live queue table cleanly without errors',
+    testWidgets('renders KPI cards, toolbar filters, and queue table cleanly',
         (tester) async {
-      // Set responsive wide desktop viewport
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
@@ -244,21 +243,120 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Verify ProofRail brand header
-      expect(find.text('PROOFRAIL'), findsOneWidget);
+      // Verify Screen Header
+      expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
       expect(find.byKey(const Key('new_loan_case_button')), findsOneWidget);
 
       // Verify KPI Cards
       expect(find.text('TOTAL CASES'), findsOneWidget);
       expect(find.text('VERIFIED (ALLOW)'), findsOneWidget);
-      expect(find.text('FLAGGED'), findsOneWidget);
+      expect(find.text('FLAGGED (REVIEW)'), findsOneWidget);
       expect(find.text('BLOCKED (FRAUD)'), findsOneWidget);
 
-      // Verify Queue Table Header & Rows
-      expect(find.text('APPLICANT VERIFICATION QUEUE'), findsOneWidget);
+      // Verify Filter Pills in Toolbar
+      expect(find.text('ALL'), findsOneWidget);
+      expect(find.text('ALLOW'), findsNWidgets(2)); // Filter pill + row verdict badge
+      expect(find.text('FLAG'), findsOneWidget);
+      expect(find.text('BLOCK'), findsOneWidget);
+      expect(find.text('PENDING REVIEW'), findsOneWidget);
+
+      // Verify Queue Table Row Data
       expect(find.text('Aditya Verma'), findsOneWidget);
       expect(find.text('BOR-7721'), findsOneWidget);
       expect(find.text('Inspect'), findsOneWidget);
+
+      // Test Search query filtering
+      await tester.enterText(find.byType(TextField), 'Aditya');
+      await tester.pumpAndSettle();
+      expect(find.text('Aditya Verma'), findsOneWidget);
+
+      // Test Search query yielding empty state
+      await tester.enterText(find.byType(TextField), 'Nonexistent');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching cases found'), findsOneWidget);
+    });
+  });
+
+  group('WorkspaceShell Navigation Rail Rendering', () {
+    testWidgets('renders ProofRail sidebar and switches between 4 views',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final mockCase = Case(
+        id: '12345678-1234-1234-1234-123456789abc',
+        borrowerId: 'BOR-7721',
+        borrowerName: 'Aditya Verma',
+        requestedAmount: 250000.0,
+        createdAt: '2026-11-24T12:00:00Z',
+        status: CaseStatus.verdictReady,
+        verdict: RiskVerdict.allow,
+        compositeScore: 12.0,
+        qrPayload: QrPayload(
+          gatewayUrl: 'http://localhost:4000',
+          caseId: '12345678-1234-1234-1234-123456789abc',
+          flashChallenge: ['#00FF00', '#0066FF', '#FF00AA'],
+          expiresAt: '2026-11-25T12:00:00Z',
+        ),
+      );
+
+      final mockHttpClient = MockClient((request) async {
+        if (request.url.path == '/health') {
+          return http.Response(jsonEncode({'status': 'ok'}), 200);
+        }
+        if (request.url.path == '/cases') {
+          return http.Response(
+            jsonEncode({'cases': [mockCase.toJson()], 'total': 1}),
+            200,
+          );
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final client = GatewayClient(httpClient: mockHttpClient);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WorkspaceShell(gatewayClient: client),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Verify ProofRail Brand Header in Sidebar
+      expect(find.text('PROOFRAIL'), findsOneWidget);
+      expect(find.text('UNDERWRITING CONSOLE'), findsOneWidget);
+
+      // Verify 4 Navigation Items
+      expect(find.text('Cases'), findsOneWidget);
+      expect(find.text('Analytics'), findsOneWidget);
+      expect(find.text('Trust Verifier'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
+
+      // Verify initial view is Cases (Underwriting Queue)
+      expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
+
+      // Switch to Analytics view
+      await tester.tap(find.text('Analytics'));
+      await tester.pumpAndSettle();
+      expect(find.text('PORTFOLIO FRAUD INTELLIGENCE'), findsOneWidget);
+
+      // Switch to Trust Verifier view
+      await tester.tap(find.text('Trust Verifier'));
+      await tester.pumpAndSettle();
+      expect(find.text('STANDALONE TRUST TOKEN AUDITOR'), findsOneWidget);
+      expect(find.text('Verify Ed25519 Signature'), findsOneWidget);
+
+      // Switch to Settings view
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.text('GATEWAY CONNECTIVITY & PAIRING'), findsOneWidget);
+
+      // Switch back to Cases
+      await tester.tap(find.text('Cases'));
+      await tester.pumpAndSettle();
+      expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
     });
   });
 }
