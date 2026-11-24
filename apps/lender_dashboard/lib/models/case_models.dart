@@ -202,12 +202,16 @@ class QrPayload {
   final String caseId;
   final List<String> flashChallenge;
   final String expiresAt;
+  final String? qrUrl;
+  final String? lanUrl;
 
   QrPayload({
     required this.gatewayUrl,
     required this.caseId,
     required this.flashChallenge,
     required this.expiresAt,
+    this.qrUrl,
+    this.lanUrl,
   });
 
   factory QrPayload.fromJson(Map<String, dynamic> json) {
@@ -219,6 +223,8 @@ class QrPayload {
               .toList() ??
           [],
       expiresAt: json['expires_at'] as String? ?? '',
+      qrUrl: json['qr_url'] as String?,
+      lanUrl: json['lan_url'] as String?,
     );
   }
 
@@ -227,9 +233,16 @@ class QrPayload {
         'case_id': caseId,
         'flash_challenge': flashChallenge,
         'expires_at': expiresAt,
+        if (qrUrl != null) 'qr_url': qrUrl,
+        if (lanUrl != null) 'lan_url': lanUrl,
       };
 
-  String toQrString() => jsonEncode(toJson());
+  String toQrString() {
+    if (qrUrl != null && qrUrl!.isNotEmpty) {
+      return qrUrl!;
+    }
+    return jsonEncode(toJson());
+  }
 }
 
 class FontOutlier {
@@ -1127,6 +1140,8 @@ class Case {
   final String policyId;
   final String? policyName;
   final CrossDocConsistency? crossDocConsistency;
+  final String? lanUrl;
+  final String? qrUrl;
 
   Case({
     required this.id,
@@ -1149,9 +1164,13 @@ class Case {
     this.policyId = 'balanced_standard',
     this.policyName,
     this.crossDocConsistency,
+    this.lanUrl,
+    this.qrUrl,
   });
 
   factory Case.fromJson(Map<String, dynamic> json) {
+    final qr = QrPayload.fromJson(
+        json['qr_payload'] as Map<String, dynamic>? ?? {});
     return Case(
       id: json['id'] as String? ?? '',
       borrowerId: json['borrower_id'] as String? ?? '',
@@ -1165,8 +1184,7 @@ class Case {
           LenderDecision.fromString(json['final_decision'] as String?),
       decisionReason: json['decision_reason'] as String?,
       decisionTimestamp: json['decision_timestamp'] as String?,
-      qrPayload: QrPayload.fromJson(
-          json['qr_payload'] as Map<String, dynamic>? ?? {}),
+      qrPayload: qr,
       pdfReport: json['pdf_report'] != null
           ? ForensicPdfReport.fromJson(
               json['pdf_report'] as Map<String, dynamic>)
@@ -1191,6 +1209,8 @@ class Case {
           ? CrossDocConsistency.fromJson(
               json['cross_doc_consistency'] as Map<String, dynamic>)
           : null,
+      lanUrl: json['lan_url'] as String? ?? qr.lanUrl,
+      qrUrl: json['qr_url'] as String? ?? qr.qrUrl,
     );
   }
 
@@ -1219,6 +1239,8 @@ class Case {
         if (policyName != null) 'policy_name': policyName,
         if (crossDocConsistency != null)
           'cross_doc_consistency': crossDocConsistency!.toJson(),
+        if (lanUrl != null) 'lan_url': lanUrl,
+        if (qrUrl != null) 'qr_url': qrUrl,
       };
 
   Case copyWith({
@@ -1242,6 +1264,8 @@ class Case {
     String? policyId,
     String? policyName,
     CrossDocConsistency? crossDocConsistency,
+    String? lanUrl,
+    String? qrUrl,
   }) {
     return Case(
       id: id ?? this.id,
@@ -1264,6 +1288,8 @@ class Case {
       policyId: policyId ?? this.policyId,
       policyName: policyName ?? this.policyName,
       crossDocConsistency: crossDocConsistency ?? this.crossDocConsistency,
+      lanUrl: lanUrl ?? this.lanUrl,
+      qrUrl: qrUrl ?? this.qrUrl,
     );
   }
 }

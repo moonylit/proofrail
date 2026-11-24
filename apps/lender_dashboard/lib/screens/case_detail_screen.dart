@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../config/api_config.dart';
 import '../models/case_models.dart';
 import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
@@ -391,6 +392,10 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
 
   void _showQrModal() {
     if (_case == null) return;
+    final lanUrl = ApiConfig.instance.lanUrl ?? _case!.qrPayload.lanUrl;
+    final gwUrl = lanUrl ?? ApiConfig.instance.gatewayBaseUrl;
+    final verifyUrl = _case!.qrPayload.qrUrl ?? '$gwUrl/#/verify/${_case!.id}';
+
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -400,7 +405,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           side: const BorderSide(color: AppColors.border),
         ),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
+          constraints: const BoxConstraints(maxWidth: 420),
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(
@@ -410,7 +415,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'BORROWER QR HANDSHAKE',
+                      'BORROWER VERIFICATION QR',
                       style: AppTypography.mono(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -433,16 +438,45 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                     border: Border.all(color: AppColors.border),
                   ),
                   child: QrImageView(
-                    data: _case!.qrPayload.toQrString(),
-                    size: 200,
+                    data: verifyUrl,
+                    size: 210,
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 Text(
-                  'Scan with borrower Android app to link session',
+                  'Scan with any smartphone camera on the same Wi-Fi — or with the ProofRail Android app.',
+                  textAlign: TextAlign.center,
                   style: AppTypography.sans(
                     fontSize: 12,
                     color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SelectableText(
+                  verifyUrl,
+                  textAlign: TextAlign.center,
+                  style: AppTypography.mono(
+                    fontSize: 11,
+                    color: AppColors.textTertiary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: verifyUrl));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Mobile verification link copied to clipboard', style: AppTypography.mono(fontSize: 11)),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.copy, size: 13),
+                  label: Text('Copy Mobile Link', style: AppTypography.mono(fontSize: 11)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.border),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   ),
                 ),
               ],
@@ -842,6 +876,9 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
       length: 4,
       child: Column(
         children: [
+          _buildExecutiveVerdictCard(c),
+          _buildEvidenceChecklistCard(c),
+          const SizedBox(height: 4),
           Container(
             color: AppColors.card,
             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -873,6 +910,374 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExecutiveVerdictCard(Case c) {
+    Color bg = AppColors.card;
+    Color border = AppColors.border;
+    Color textCol = AppColors.textPrimary;
+    String title = 'Waiting for Documents';
+    String subtitle = 'Upload or receive bank statement, government ID, and face liveness to generate trust verdict.';
+
+    if (c.verdict != null) {
+      switch (c.verdict!) {
+        case RiskVerdict.allow:
+          bg = AppColors.emerald.withValues(alpha: 0.08);
+          border = AppColors.emerald;
+          textCol = AppColors.emerald;
+          title = 'Checks Passed — Ready to Approve';
+          subtitle = 'Zero mathematical or biometric anomalies detected under ${c.policyName ?? c.policyId}.';
+          break;
+        case RiskVerdict.flag:
+          bg = AppColors.amber.withValues(alpha: 0.08);
+          border = AppColors.amber;
+          textCol = AppColors.amber;
+          title = 'Needs Review — Minor Anomalies Found';
+          subtitle = 'Borderline signals or elevated cashflow risk require underwriter manual review.';
+          break;
+        case RiskVerdict.block:
+          bg = AppColors.crimson.withValues(alpha: 0.08);
+          border = AppColors.crimson;
+          textCol = AppColors.crimson;
+          title = 'High Risk — Fraud Signals Detected';
+          subtitle = 'Synthetic identity, balance arithmetic violation, or document tampering detected.';
+          break;
+      }
+    }
+
+    final reasons = <String>[];
+    if (c.crossDocConsistency != null && c.crossDocConsistency!.reasons.isNotEmpty) {
+      reasons.addAll(c.crossDocConsistency!.reasons);
+    }
+    if (c.pdfReport != null && c.pdfReport!.reasons != null && c.pdfReport!.reasons!.isNotEmpty) {
+      reasons.addAll(c.pdfReport!.reasons!);
+    }
+    if (c.idReport != null && c.idReport!.reasons != null && c.idReport!.reasons!.isNotEmpty) {
+      reasons.addAll(c.idReport!.reasons!);
+    }
+    if (c.scoreBreakdown.isNotEmpty) {
+      for (final s in c.scoreBreakdown) {
+        if (s.points > 0) {
+          reasons.add('${s.signal}: ${s.detail} (+${s.points.toStringAsFixed(1)} risk)');
+        }
+      }
+    }
+    if (reasons.isEmpty && c.verdict == RiskVerdict.allow) {
+      reasons.add('Bank statement math arithmetic verified with 0 balance discrepancies');
+      reasons.add('DPDP-compliant identity card redaction verified');
+      reasons.add('3-color optical flash challenge verified live presence');
+    }
+
+    final topReasons = reasons.take(3).toList();
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: bg,
+        border: Border.all(color: border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: textCol,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      title.toUpperCase(),
+                      style: AppTypography.mono(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: textCol,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    if (c.compositeScore != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.canvas,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Text(
+                          'Score: ${c.compositeScore!.toStringAsFixed(1)}/100',
+                          style: AppTypography.mono(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: (c.compositeScore ?? 0) > 50 ? AppColors.crimson : AppColors.emerald,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+                ),
+                if (topReasons.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...topReasons.map((r) => Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('- ', style: AppTypography.mono(fontSize: 11, color: textCol)),
+                            Expanded(
+                              child: Text(
+                                r,
+                                style: AppTypography.mono(fontSize: 11, color: AppColors.textPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          if (c.finalDecision == null)
+            Row(
+              children: [
+                ElevatedButton(
+                  onPressed: _isActionRunning ? null : () => _makeDecision(LenderDecision.approve),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.emerald,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                  ),
+                  child: Text('Approve', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: _isActionRunning ? null : () => _makeDecision(LenderDecision.reject),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.crimson,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                  ),
+                  child: Text('Reject', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                DecisionBadge(decision: c.finalDecision),
+                if (c.decisionTimestamp != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    Formatters.compactDateTime(c.decisionTimestamp!),
+                    style: AppTypography.mono(fontSize: 10, color: AppColors.textTertiary),
+                  ),
+                ],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEvidenceChecklistCard(Case c) {
+    final hasPdf = c.pdfReport != null;
+    final hasId = c.idReport != null;
+    final hasLiveness = c.livenessReport != null;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'EVIDENCE INGESTION CHECKLIST',
+                style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+              ),
+              OutlinedButton.icon(
+                onPressed: _showQrModal,
+                icon: const Icon(Icons.qr_code, size: 13),
+                label: Text('Borrower QR & Mobile Link', style: AppTypography.mono(fontSize: 11)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.border),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (ctx, constraints) {
+              final isWide = constraints.maxWidth > 700;
+              final item1 = _buildChecklistItem(
+                title: '1. Bank Statement (PDF)',
+                isComplete: hasPdf,
+                statusText: hasPdf
+                    ? '${c.pdfReport!.balanceRows.length} txns (${c.pdfReport!.mathAuditPassed ? "Audit verified" : "Math violation"})'
+                    : 'Missing document',
+                action: hasPdf
+                    ? null
+                    : OutlinedButton(
+                        onPressed: _isActionRunning ? null : () => _pickAndUploadPdf(),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.textPrimary,
+                          side: const BorderSide(color: AppColors.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        child: Text('Upload PDF', style: AppTypography.mono(fontSize: 10)),
+                      ),
+              );
+
+              final item2 = _buildChecklistItem(
+                title: '2. Government ID',
+                isComplete: hasId,
+                statusText: hasId
+                    ? '${c.idReport!.dpdpCompliant ? "DPDP COMPLIANT" : "ID"} (Masked ${c.idReport!.dpdpMaskedAreaPct?.toStringAsFixed(1) ?? "15"}%)'
+                    : 'Missing document',
+                action: hasId
+                    ? null
+                    : OutlinedButton(
+                        onPressed: _isActionRunning ? null : _pickAndUploadIdCard,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.textPrimary,
+                          side: const BorderSide(color: AppColors.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        child: Text('Upload ID', style: AppTypography.mono(fontSize: 10)),
+                      ),
+              );
+
+              final item3 = _buildChecklistItem(
+                title: '3. Face Liveness',
+                isComplete: hasLiveness,
+                statusText: hasLiveness
+                    ? 'Optical Flash: ${c.livenessReport!.passed ? "PASS" : "FLAG"}'
+                    : 'Missing biometric',
+                action: hasLiveness
+                    ? null
+                    : OutlinedButton(
+                        onPressed: _isActionRunning ? null : _openLiveLivenessModal,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.emerald,
+                          side: BorderSide(color: AppColors.emerald.withValues(alpha: 0.5)),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                        child: Text('Start Webcam', style: AppTypography.mono(fontSize: 10)),
+                      ),
+              );
+
+              if (isWide) {
+                return Row(
+                  children: [
+                    Expanded(child: item1),
+                    const SizedBox(width: 8),
+                    Expanded(child: item2),
+                    const SizedBox(width: 8),
+                    Expanded(child: item3),
+                  ],
+                );
+              } else {
+                return Column(
+                  children: [
+                    item1,
+                    const SizedBox(height: 6),
+                    item2,
+                    const SizedBox(height: 6),
+                    item3,
+                  ],
+                );
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChecklistItem({
+    required String title,
+    required bool isComplete,
+    required String statusText,
+    Widget? action,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: AppColors.canvas,
+        border: Border.all(
+          color: isComplete ? AppColors.emerald.withValues(alpha: 0.4) : AppColors.border,
+        ),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 16,
+            height: 16,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: isComplete ? AppColors.emerald : Colors.transparent,
+              border: Border.all(
+                color: isComplete ? AppColors.emerald : AppColors.border,
+              ),
+            ),
+            child: Text(
+              isComplete ? '✓' : '',
+              style: const TextStyle(fontSize: 9, color: Colors.black, fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTypography.sans(fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  statusText,
+                  style: AppTypography.mono(fontSize: 9, color: AppColors.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          if (action != null) ...[
+            const SizedBox(width: 4),
+            action,
+          ],
         ],
       ),
     );

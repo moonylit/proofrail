@@ -5,13 +5,14 @@
 .DESCRIPTION
     Launches, stops, and verifies the ProofRail polyglot services:
     - Python Forensics Compute Worker (port :8000)
-    - Rust Axum Core Gateway & Ed25519 Engine (port :4000)
-    - Flutter Lender Command Dashboard (Desktop Native / Web)
+    - Rust Axum Core Gateway, Ed25519 Engine & Web Dashboard Host (port :4000)
+    - Single-Port Web Dashboard & Mobile Borrower Portal
     - Kotlin Borrower Android App build & test suite
 
 .EXAMPLE
-    .\scripts\dev.ps1                      # Start core services (Forensics + Gateway)
-    .\scripts\dev.ps1 -Dashboard           # Start services + Flutter Dashboard
+    .\scripts\dev.ps1                      # Start all services & open Dashboard in browser
+    .\scripts\dev.ps1 -RebuildWeb          # Rebuild Flutter Web and launch
+    .\scripts\dev.ps1 -DevMode             # Run Flutter Dashboard in hot-reload debug mode
     .\scripts\dev.ps1 -Action stop         # Stop background services
     .\scripts\dev.ps1 -Action test         # Run unit tests across all 4 languages
     .\scripts\dev.ps1 -Action verify       # Run live E2E pipeline verification suite
@@ -25,6 +26,9 @@ param(
     [string]$Action = "start",
 
     [switch]$Dashboard,
+    [switch]$DevMode,
+    [switch]$RebuildWeb,
+    [switch]$NoBrowser,
     [switch]$ServicesOnly,
     [switch]$Stop,
     [switch]$Test,
@@ -55,6 +59,7 @@ if (-not (Test-Path $FlutterExe)) {
 
 # Resolve Gateway binary (pre-built or cargo run)
 $GatewayTarget = Join-Path $RootDir "services\gateway\target\debug\proofrail-gateway.exe"
+$WebIndexFile = Join-Path $RootDir "apps\lender_dashboard\build\web\index.html"
 
 # Handle switch flags mapped to actions
 if ($Stop)     { $Action = "stop" }
@@ -62,7 +67,6 @@ if ($Test)     { $Action = "test" }
 if ($Verify)   { $Action = "verify" }
 if ($Status)   { $Action = "status" }
 if ($Help)     { $Action = "help" }
-if ($Dashboard -and $Action -eq "start") { $LaunchDashboard = $true } else { $LaunchDashboard = $false }
 
 function Write-Banner {
     param([string]$Text, [string]$Color = "Cyan")
@@ -73,8 +77,8 @@ function Write-Banner {
 }
 
 function Write-Step {
-    param([string]$Icon, [string]$Text, [string]$Color = "White")
-    Write-Host "  $Icon $Text" -ForegroundColor $Color
+    param([string]$Tag, [string]$Text, [string]$Color = "White")
+    Write-Host "  [$Tag] $Text" -ForegroundColor $Color
 }
 
 function Test-HttpEndpoint {
@@ -118,7 +122,7 @@ function Stop-ProofRailServices {
                     if ($procId -gt 0 -and $procId -ne $PID) {
                         $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
                         if ($p) {
-                            Write-Step "⏹" "Stopping process $($p.ProcessName) (PID: $procId) on port :$port" "Yellow"
+                            Write-Step "STOP" "Stopping process $($p.ProcessName) (PID: $procId) on port :$port" "Yellow"
                             Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
                             $stoppedCount++
                         }
@@ -131,69 +135,95 @@ function Stop-ProofRailServices {
     }
 
     if ($stoppedCount -eq 0) {
-        Write-Step "ℹ" "No running services detected on ports :8000 or :4000." "DarkGray"
+        Write-Step "INFO" "No running services detected on ports :8000 or :4000." "DarkGray"
     } else {
-        Write-Step "✔" "All ProofRail background services stopped cleanly." "Green"
+        Write-Step "OK" "All ProofRail background services stopped cleanly." "Green"
     }
 }
 
 function Get-ProofRailStatus {
-    Write-Banner "ProofRail Service Status & Health" "Cyan"
+    Write-Banner "ProofRail Service Status and Health" "Cyan"
     
     # Forensics Worker :8000
     $fUp = Test-HttpEndpoint "http://127.0.0.1:8000/health"
     if ($fUp) {
-        Write-Step "✔" "Python Forensics Worker : ONLINE  (http://127.0.0.1:8000/health)" "Green"
+        Write-Step "OK" "Python Forensics Worker : ONLINE  (http://127.0.0.1:8000/health)" "Green"
     } else {
-        Write-Step "✘" "Python Forensics Worker : OFFLINE (port :8000)" "Red"
+        Write-Step "FAIL" "Python Forensics Worker : OFFLINE (port :8000)" "Red"
     }
 
     # Gateway :4000
     $gUp = Test-HttpEndpoint "http://127.0.0.1:4000/health"
     if ($gUp) {
-        Write-Step "✔" "Rust Gateway Core       : ONLINE  (http://127.0.0.1:4000/health)" "Green"
+        $lanUrl = "http://127.0.0.1:4000"
+        try {
+            $hRes = Invoke-RestMethod -Uri "http://127.0.0.1:4000/health" -TimeoutSec 2
+            if ($hRes.lan_url) { $lanUrl = $hRes.lan_url }
+        } catch {}
+        Write-Step "OK" "Rust Gateway Core       : ONLINE  (LAN URL: $lanUrl)" "Green"
     } else {
-        Write-Step "✘" "Rust Gateway Core       : OFFLINE (port :4000)" "Red"
+        Write-Step "FAIL" "Rust Gateway Core       : OFFLINE (port :4000)" "Red"
     }
 
     Write-Host ""
 }
 
+function Build-FlutterWeb {
+    Write-Banner "Building Flutter Web Dashboard & Borrower Portal" "Cyan"
+    Push-Location (Join-Path $RootDir "apps\lender_dashboard")
+    try {
+        Write-Step "INFO" "Executing: flutter build web --no-tree-shake-icons" "Cyan"
+        & $FlutterExe build web --no-tree-shake-icons
+        if ($LASTEXITCODE -ne 0) {
+            Write-Step "FAIL" "Flutter web build failed." "Red"
+            exit 1
+        }
+        Write-Step "OK" "Flutter web bundle built successfully." "Green"
+    } finally {
+        Pop-Location
+    }
+}
+
 function Start-ProofRailServices {
     Write-Banner "Starting ProofRail Development Environment" "Cyan"
 
-    # Check if Forensics is already running
+    # Step 1: Ensure Flutter Web is built for single-port serving
+    if ($RebuildWeb -or (-not (Test-Path $WebIndexFile))) {
+        Build-FlutterWeb
+    }
+
+    # Step 2: Check or start Python Forensics Worker
     if (Test-HttpEndpoint "http://127.0.0.1:8000/health") {
-        Write-Step "ℹ" "Python Forensics already active on http://127.0.0.1:8000" "DarkCyan"
+        Write-Step "INFO" "Python Forensics already active on http://127.0.0.1:8000" "DarkCyan"
     } else {
-        Write-Step "🚀" "Launching Python Forensics Worker on port :8000..." "Cyan"
+        Write-Step "START" "Launching Python Forensics Worker on port :8000..." "Cyan"
         $fArgs = @{
             FilePath = $PythonExe
-            ArgumentList = @("-m", "uvicorn", "services.forensics.main:app", "--port", "8000", "--host", "127.0.0.1")
-            WorkingDirectory = $RootDir
+            ArgumentList = @("-m", "uvicorn", "main:app", "--port", "8000", "--host", "127.0.0.1")
+            WorkingDirectory = (Join-Path $RootDir "services\forensics")
             WindowStyle = "Minimized"
             PassThru = $true
         }
         $fProc = Start-Process @fArgs
         
-        Write-Step "⏳" "Waiting for Forensics health check..." "DarkGray"
+        Write-Step "WAIT" "Waiting for Forensics health check..." "DarkGray"
         if (Wait-For-Port "http://127.0.0.1:8000/health" 25) {
-            Write-Step "✔" "Python Forensics Worker online at http://127.0.0.1:8000 (PID: $($fProc.Id))" "Green"
+            Write-Step "OK" "Python Forensics Worker online at http://127.0.0.1:8000 (PID: $($fProc.Id))" "Green"
         } else {
-            Write-Step "✘" "Failed to start Python Forensics Worker." "Red"
+            Write-Step "FAIL" "Failed to start Python Forensics Worker." "Red"
             return
         }
     }
 
-    # Check if Gateway is already running
+    # Step 3: Check or start Rust Core Gateway
     if (Test-HttpEndpoint "http://127.0.0.1:4000/health") {
-        Write-Step "ℹ" "Rust Gateway already active on http://127.0.0.1:4000" "DarkCyan"
+        Write-Step "INFO" "Rust Gateway already active on http://127.0.0.1:4000" "DarkCyan"
     } else {
-        Write-Step "🚀" "Launching Rust Core Gateway on port :4000..." "Cyan"
+        Write-Step "START" "Launching Rust Core Gateway on port :4000..." "Cyan"
         if (Test-Path $GatewayTarget) {
             $gArgs = @{
                 FilePath = $GatewayTarget
-                WorkingDirectory = $RootDir
+                WorkingDirectory = (Join-Path $RootDir "services\gateway")
                 WindowStyle = "Minimized"
                 PassThru = $true
             }
@@ -209,28 +239,47 @@ function Start-ProofRailServices {
             $gProc = Start-Process @gArgs
         }
 
-        Write-Step "⏳" "Waiting for Gateway health check..." "DarkGray"
+        Write-Step "WAIT" "Waiting for Gateway health check..." "DarkGray"
         if (Wait-For-Port "http://127.0.0.1:4000/health" 30) {
-            Write-Step "✔" "Rust Gateway Core online at http://127.0.0.1:4000 (PID: $($gProc.Id))" "Green"
+            Write-Step "OK" "Rust Gateway Core online at http://127.0.0.1:4000 (PID: $($gProc.Id))" "Green"
         } else {
-            Write-Step "✘" "Failed to start Rust Gateway Core." "Red"
+            Write-Step "FAIL" "Failed to start Rust Gateway Core." "Red"
             return
         }
     }
 
-    # Display Ready Information
-    Write-Banner "ProofRail System Ready" "Green"
-    Write-Host "  • Forensics REST API : " -NoNewline; Write-Host "http://127.0.0.1:8000/docs" -ForegroundColor Cyan
-    Write-Host "  • Gateway Core API   : " -NoNewline; Write-Host "http://127.0.0.1:4000/cases" -ForegroundColor Cyan
-    Write-Host "  • WebSocket Live Hub : " -NoNewline; Write-Host "ws://127.0.0.1:4000/ws/feed" -ForegroundColor Cyan
-    Write-Host "  • Trust Verification : " -NoNewline; Write-Host "http://127.0.0.1:4000/api/v1/trust/verify" -ForegroundColor Cyan
+    # Query Gateway Health for LAN IP & URLs
+    $lanUrl = "http://127.0.0.1:4000"
+    $lanIp = "127.0.0.1"
+    try {
+        $hRes = Invoke-RestMethod -Uri "http://127.0.0.1:4000/health" -TimeoutSec 3
+        if ($hRes.lan_url) { $lanUrl = $hRes.lan_url }
+        if ($hRes.lan_ip)  { $lanIp  = $hRes.lan_ip }
+    } catch {}
+
+    # Step 4: Display Ready Information & URLs
+    Write-Banner "ProofRail System Ready (Single-Port Gateway :4000)" "Green"
+    Write-Host "  * Host LAN IP              : " -NoNewline; Write-Host $lanIp -ForegroundColor Yellow
+    Write-Host "  * Lender Web Dashboard     : " -NoNewline; Write-Host "http://127.0.0.1:4000" -ForegroundColor Cyan
+    Write-Host "  * LAN Lender Dashboard     : " -NoNewline; Write-Host $lanUrl -ForegroundColor Cyan
+    Write-Host "  * Mobile Borrower Portal   : " -NoNewline; Write-Host "$lanUrl/#/verify/<case_id>" -ForegroundColor Cyan
+    Write-Host "  * Download Borrower APK    : " -NoNewline; Write-Host "$lanUrl/download/borrower.apk" -ForegroundColor Cyan
+    Write-Host "  * Forensics Worker API     : " -NoNewline; Write-Host "http://127.0.0.1:8000/docs" -ForegroundColor DarkGray
+    Write-Host "  * WebSocket Live Hub       : " -NoNewline; Write-Host "ws://127.0.0.1:4000/ws/feed" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Run '.\scripts\dev.ps1 -Action verify' to execute the full E2E verification." -ForegroundColor DarkGray
     Write-Host "  Run '.\scripts\dev.ps1 -Action stop' to terminate background services." -ForegroundColor DarkGray
+    Write-Host ""
 
-    # Optional Flutter Dashboard launch
-    if ($LaunchDashboard -or $Action -eq "dashboard") {
-        Write-Banner "Launching Flutter Lender Dashboard" "Magenta"
+    # Open in browser unless -NoBrowser was specified
+    if (-not $NoBrowser -and -not $ServicesOnly) {
+        Write-Step "INFO" "Opening Lender Dashboard in default browser: http://127.0.0.1:4000" "Cyan"
+        Start-Process "http://127.0.0.1:4000"
+    }
+
+    # Optional Flutter Desktop DevMode launch
+    if ($DevMode) {
+        Write-Banner "Launching Flutter Lender Dashboard in Hot-Reload DevMode" "Magenta"
         $DashboardDir = Join-Path $RootDir "apps\lender_dashboard"
         Start-Process -FilePath $FlutterExe -ArgumentList "run", "-d", "windows" -WorkingDirectory $DashboardDir
     }
@@ -243,19 +292,19 @@ function Run-AllUnitTests {
     Write-Host "`n[1/4] Python Forensics Tests (pytest)..." -ForegroundColor Yellow
     & $PythonExe -m pytest "$RootDir\services\forensics\tests"
     if ($LASTEXITCODE -ne 0) {
-        Write-Step "✘" "Python forensics tests failed." "Red"
+        Write-Step "FAIL" "Python forensics tests failed." "Red"
         exit 1
     }
-    Write-Step "✔" "Python Forensics tests passed." "Green"
+    Write-Step "OK" "Python Forensics tests passed." "Green"
 
     # 2. Rust Gateway
     Write-Host "`n[2/4] Rust Gateway Tests (cargo test)..." -ForegroundColor Yellow
     & $CargoExe test --manifest-path "$RootDir\services\gateway\Cargo.toml"
     if ($LASTEXITCODE -ne 0) {
-        Write-Step "✘" "Rust gateway tests failed." "Red"
+        Write-Step "FAIL" "Rust gateway tests failed." "Red"
         exit 1
     }
-    Write-Step "✔" "Rust Gateway tests passed." "Green"
+    Write-Step "OK" "Rust Gateway tests passed." "Green"
 
     # 3. Flutter Lender Dashboard
     Write-Host "`n[3/4] Flutter Lender Dashboard Tests (flutter test)..." -ForegroundColor Yellow
@@ -263,10 +312,10 @@ function Run-AllUnitTests {
     try {
         & $FlutterExe test
         if ($LASTEXITCODE -ne 0) {
-            Write-Step "✘" "Flutter dashboard tests failed." "Red"
+            Write-Step "FAIL" "Flutter dashboard tests failed." "Red"
             exit 1
         }
-        Write-Step "✔" "Flutter Lender Dashboard tests passed." "Green"
+        Write-Step "OK" "Flutter Lender Dashboard tests passed." "Green"
     } finally {
         Pop-Location
     }
@@ -275,12 +324,12 @@ function Run-AllUnitTests {
     Write-Host "`n[4/4] Kotlin Android Borrower App Tests (gradlew test)..." -ForegroundColor Yellow
     Push-Location "$RootDir\apps\borrower_android"
     try {
-        .\gradlew.bat test
+        .\gradlew.bat testDebugUnitTest --console=plain
         if ($LASTEXITCODE -ne 0) {
-            Write-Step "✘" "Kotlin Android unit tests failed." "Red"
+            Write-Step "FAIL" "Kotlin Android unit tests failed." "Red"
             exit 1
         }
-        Write-Step "✔" "Kotlin Android tests passed." "Green"
+        Write-Step "OK" "Kotlin Android tests passed." "Green"
     } finally {
         Pop-Location
     }
@@ -292,7 +341,7 @@ function Run-E2EVerification {
     Write-Banner "Running Full ProofRail E2E Verification Suite" "Cyan"
     & $PythonExe "$RootDir\scripts\e2e_verify.py"
     if ($LASTEXITCODE -ne 0) {
-        Write-Step "✘" "E2E Verification suite failed." "Red"
+        Write-Step "FAIL" "E2E Verification suite failed." "Red"
         exit 1
     }
 }

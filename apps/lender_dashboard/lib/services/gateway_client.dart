@@ -22,7 +22,16 @@ class GatewayClient {
     try {
       final url = Uri.parse('$_baseUrl/health');
       final res = await _httpClient.get(url).timeout(const Duration(seconds: 4));
-      return res.statusCode == 200;
+      if (res.statusCode == 200) {
+        try {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          if (data.containsKey('lan_url') && data['lan_url'] != null) {
+            _config.setLanUrl(data['lan_url'].toString());
+          }
+        } catch (_) {}
+        return true;
+      }
+      return false;
     } catch (_) {
       return false;
     }

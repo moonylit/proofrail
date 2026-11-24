@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
+import 'screens/mobile_borrower_screen.dart';
 import 'screens/workspace_shell.dart';
 import 'theme/app_theme.dart';
 
@@ -10,8 +12,30 @@ void main() {
 class ProofRailLenderApp extends StatelessWidget {
   const ProofRailLenderApp({super.key});
 
+  static String? extractVerifyCaseId() {
+    if (!kIsWeb) return null;
+    final fragment = Uri.base.fragment;
+    if (fragment.isNotEmpty) {
+      final clean = fragment.startsWith('/') ? fragment : '/$fragment';
+      final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(clean);
+      if (match != null) {
+        return match.group(1);
+      }
+    }
+    final path = Uri.base.path;
+    if (path.isNotEmpty) {
+      final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(path);
+      if (match != null) {
+        return match.group(1);
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final directCaseId = extractVerifyCaseId();
+
     return MaterialApp(
       title: 'ProofRail — Lender Command Center',
       debugShowCheckedModeBanner: false,
@@ -34,7 +58,24 @@ class ProofRailLenderApp extends StatelessWidget {
           space: 1,
         ),
       ),
-      home: const WorkspaceShell(),
+      onGenerateRoute: (settings) {
+        final name = settings.name;
+        if (name != null) {
+          final clean = name.startsWith('/#') ? name.substring(2) : name;
+          final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(clean);
+          if (match != null) {
+            final caseId = match.group(1)!;
+            return MaterialPageRoute(
+              builder: (_) => MobileBorrowerScreen(caseId: caseId),
+              settings: settings,
+            );
+          }
+        }
+        return null;
+      },
+      home: directCaseId != null
+          ? MobileBorrowerScreen(caseId: directCaseId)
+          : const WorkspaceShell(),
     );
   }
 }
