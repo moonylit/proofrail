@@ -6,11 +6,13 @@ import '../theme/app_theme.dart';
 class TrustTokenCard extends StatefulWidget {
   final TrustToken? trustToken;
   final GatewayClient gatewayClient;
+  final VoidCallback? onTokenRevoked;
 
   const TrustTokenCard({
     super.key,
     required this.trustToken,
     required this.gatewayClient,
+    this.onTokenRevoked,
   });
 
   @override
@@ -22,6 +24,7 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
   VerifyTrustTokenResponse? _verifyResult;
   String? _tamperSimulationMessage;
   bool _isTampered = false;
+  bool _isRevoking = false;
 
   Future<void> _verifyAuthentic() async {
     final token = widget.trustToken;
@@ -35,15 +38,19 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
 
     try {
       final res = await widget.gatewayClient.verifyTrustToken(token);
-      setState(() {
-        _verifyResult = res;
-        _isVerifying = false;
-      });
+      if (mounted) {
+        setState(() {
+          _verifyResult = res;
+          _isVerifying = false;
+        });
+      }
     } catch (e) {
-      setState(() {
-        _tamperSimulationMessage = 'Verification error: $e';
-        _isVerifying = false;
-      });
+      if (mounted) {
+        setState(() {
+          _tamperSimulationMessage = 'Verification error: $e';
+          _isVerifying = false;
+        });
+      }
     }
   }
 
@@ -58,27 +65,128 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
     });
 
     try {
-      // Create a mutated copy of the JSON: alter 1 character in borrower_id or composite_score
       final tokenJson = token.toJson();
       final payload = Map<String, dynamic>.from(tokenJson['payload'] as Map<String, dynamic>);
 
-      // Alter 1 character
       final originalBorrower = payload['borrower_id'] as String? ?? 'BOR-0000';
-      payload['borrower_id'] = '${originalBorrower}X'; // 1-char modification
+      payload['borrower_id'] = '${originalBorrower}X';
       tokenJson['payload'] = payload;
 
       final res = await widget.gatewayClient.verifyRawTrustToken(tokenJson);
-      setState(() {
-        _verifyResult = res;
-        _isVerifying = false;
-        _tamperSimulationMessage =
-            'Simulated 1-character mutation on borrower_id: "$originalBorrower" -> "${payload['borrower_id']}"';
-      });
+      if (mounted) {
+        setState(() {
+          _verifyResult = res;
+          _isVerifying = false;
+          _tamperSimulationMessage =
+              'Simulated 1-character mutation on borrower_id: "$originalBorrower" -> "${payload['borrower_id']}"';
+        });
+      }
     } catch (e) {
-      setState(() {
-        _tamperSimulationMessage = 'Tamper simulation error: $e';
-        _isVerifying = false;
-      });
+      if (mounted) {
+        setState(() {
+          _tamperSimulationMessage = 'Tamper simulation error: $e';
+          _isVerifying = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _showRevokeDialog() async {
+    final token = widget.trustToken;
+    if (token == null) return;
+
+    final controller = TextEditingController(
+      text: 'Discrepancy detected during secondary compliance audit',
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.card,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(6),
+          side: const BorderSide(color: AppColors.border),
+        ),
+        title: Text(
+          'REVOKE TRUST TOKEN',
+          style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Revoking will immediately mark this token as invalid in the registry and publish a revocation event on the audit ledger.',
+              style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'TOKEN ID: ${token.tokenId}',
+              style: AppTypography.mono(fontSize: 11, color: AppColors.textTertiary),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              style: AppTypography.mono(fontSize: 11),
+              decoration: const InputDecoration(
+                labelText: 'Revocation Reason',
+                border: OutlineInputBorder(),
+              ),
+              maxLines: 2,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel', style: AppTypography.mono(fontSize: 11)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.crimson,
+              foregroundColor: Colors.white,
+            ),
+            child: Text('Confirm Revocation',
+                style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      setState(() => _isRevoking = true);
+      try {
+        final res = await widget.gatewayClient.revokeToken(
+          token.tokenId,
+          caseId: token.payload.caseId,
+          reason: controller.text.trim(),
+        );
+        if (mounted) {
+          setState(() => _isRevoking = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Token ${res.tokenId} successfully revoked',
+                style: AppTypography.mono(fontSize: 11),
+              ),
+              backgroundColor: AppColors.crimson,
+            ),
+          );
+          _verifyAuthentic();
+          widget.onTokenRevoked?.call();
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() => _isRevoking = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Revocation failed: $e', style: AppTypography.mono(fontSize: 11)),
+              backgroundColor: AppColors.crimson,
+            ),
+          );
+        }
+      }
     }
   }
 
@@ -113,26 +221,33 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                     ),
                     const SizedBox(width: 8),
                     Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: token != null
-                            ? AppColors.emeraldLight
+                            ? (_verifyResult?.revoked == true
+                                ? AppColors.crimsonLight
+                                : AppColors.emeraldLight)
                             : AppColors.canvas,
                         borderRadius: BorderRadius.circular(3),
                         border: Border.all(
                           color: token != null
-                              ? AppColors.emerald.withValues(alpha: 0.3)
+                              ? (_verifyResult?.revoked == true
+                                  ? AppColors.crimson.withValues(alpha: 0.3)
+                                  : AppColors.emerald.withValues(alpha: 0.3))
                               : AppColors.border,
                         ),
                       ),
                       child: Text(
-                        token != null ? 'SIGNED' : 'UNISSUED',
+                        token != null
+                            ? (_verifyResult?.revoked == true ? 'REVOKED' : 'SIGNED')
+                            : 'UNISSUED',
                         style: AppTypography.mono(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                           color: token != null
-                              ? AppColors.emerald
+                              ? (_verifyResult?.revoked == true
+                                  ? AppColors.crimson
+                                  : AppColors.emerald)
                               : AppColors.textSecondary,
                         ),
                       ),
@@ -171,19 +286,23 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                color: _verifyResult!.isValid
-                    ? AppColors.emeraldLight
-                    : AppColors.crimsonLight,
+                color: _verifyResult!.revoked
+                    ? AppColors.crimsonLight
+                    : (_verifyResult!.isValid
+                        ? AppColors.emeraldLight
+                        : AppColors.crimsonLight),
                 child: Row(
                   children: [
                     Icon(
-                      _verifyResult!.isValid
-                          ? Icons.check_circle_outline
-                          : Icons.error_outline,
+                      _verifyResult!.revoked
+                          ? Icons.block_outlined
+                          : (_verifyResult!.isValid
+                              ? Icons.check_circle_outline
+                              : Icons.error_outline),
                       size: 16,
-                      color: _verifyResult!.isValid
-                          ? AppColors.emerald
-                          : AppColors.crimson,
+                      color: _verifyResult!.revoked
+                          ? AppColors.crimson
+                          : (_verifyResult!.isValid ? AppColors.emerald : AppColors.crimson),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -191,24 +310,32 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _verifyResult!.isValid
-                                ? 'CRYPTOGRAPHIC SIGNATURE VERIFIED AUTHENTIC'
-                                : 'CRYPTOGRAPHIC TAMPER DETECTED — REJECTED',
+                            _verifyResult!.revoked
+                                ? 'TRUST TOKEN HAS BEEN REVOKED'
+                                : (_verifyResult!.isValid
+                                    ? 'CRYPTOGRAPHIC SIGNATURE VERIFIED AUTHENTIC'
+                                    : 'CRYPTOGRAPHIC TAMPER DETECTED — REJECTED'),
                             style: AppTypography.mono(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
-                              color: _verifyResult!.isValid
-                                  ? AppColors.emerald
-                                  : AppColors.crimson,
+                              color: _verifyResult!.revoked
+                                  ? AppColors.crimson
+                                  : (_verifyResult!.isValid
+                                      ? AppColors.emerald
+                                      : AppColors.crimson),
                             ),
                           ),
                           Text(
-                            _verifyResult!.verificationNotes,
+                            _verifyResult!.revoked
+                                ? 'Reason: ${_verifyResult!.revocationReason ?? "Administrative revocation"} (${_verifyResult!.revokedAt ?? ""})'
+                                : _verifyResult!.verificationNotes,
                             style: AppTypography.mono(
                               fontSize: 10,
-                              color: _verifyResult!.isValid
-                                  ? AppColors.emerald
-                                  : AppColors.crimson,
+                              color: _verifyResult!.revoked
+                                  ? AppColors.crimson
+                                  : (_verifyResult!.isValid
+                                      ? AppColors.emerald
+                                      : AppColors.crimson),
                             ),
                           ),
                           if (_tamperSimulationMessage != null)
@@ -237,6 +364,18 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // Metadata Pills: Token ID, Key ID, Policy
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 6,
+                    children: [
+                      _metaPill('TOKEN ID', token.tokenId.isEmpty ? token.payload.tokenId : token.tokenId),
+                      _metaPill('KEY ID', token.keyId.isEmpty ? token.payload.keyId : token.keyId),
+                      _metaPill('POLICY', token.payload.policyName ?? token.payload.policyId),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -285,7 +424,9 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                   const SizedBox(height: 12),
 
                   // Actions
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       ElevatedButton(
                         onPressed: _isVerifying ? null : _verifyAuthentic,
@@ -315,7 +456,6 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                                 ),
                               ),
                       ),
-                      const SizedBox(width: 8),
                       OutlinedButton(
                         onPressed: _isVerifying ? null : _simulateTamper,
                         style: OutlinedButton.styleFrom(
@@ -343,6 +483,26 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _isRevoking ? null : _showRevokeDialog,
+                        icon: const Icon(Icons.block, size: 14),
+                        label: Text(
+                          'Revoke Token',
+                          style: AppTypography.mono(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.crimson,
+                          side: BorderSide(
+                              color: AppColors.crimson.withValues(alpha: 0.7)),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(4)),
+                        ),
                       ),
                     ],
                   ),
@@ -383,6 +543,38 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _metaPill(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.canvas,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label: ',
+            style: AppTypography.mono(
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          Text(
+            value,
+            style: AppTypography.mono(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textPrimary,
+            ),
+          ),
         ],
       ),
     );

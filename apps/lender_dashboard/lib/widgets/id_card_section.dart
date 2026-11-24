@@ -1,9 +1,10 @@
+import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import '../config/api_config.dart';
 import '../models/case_models.dart';
 import '../theme/app_theme.dart';
 
-class IdCardSection extends StatelessWidget {
+class IdCardSection extends StatefulWidget {
   final IdMaskingReport? report;
   final String caseId;
 
@@ -14,9 +15,17 @@ class IdCardSection extends StatelessWidget {
   });
 
   @override
+  State<IdCardSection> createState() => _IdCardSectionState();
+}
+
+class _IdCardSectionState extends State<IdCardSection> {
+  int _viewIndex = 0; // 0: Redacted ID, 1: ELA Heatmap
+
+  @override
   Widget build(BuildContext context) {
+    final report = widget.report;
     final isDone = report != null;
-    final idImageUrl = ApiConfig.instance.resolveUrl('/static/${caseId}_id_card.png');
+    final idImageUrl = ApiConfig.instance.resolveUrl('/static/${widget.caseId}_id_card.png');
 
     return Container(
       decoration: BoxDecoration(
@@ -48,24 +57,24 @@ class IdCardSection extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
-                        color: isDone && report!.dpdpCompliant
+                        color: isDone && report.dpdpCompliant
                             ? AppColors.emeraldLight
                             : AppColors.canvas,
                         borderRadius: BorderRadius.circular(3),
                         border: Border.all(
-                          color: isDone && report!.dpdpCompliant
+                          color: isDone && report.dpdpCompliant
                               ? AppColors.emerald.withValues(alpha: 0.3)
                               : AppColors.border,
                         ),
                       ),
                       child: Text(
-                        isDone && report!.dpdpCompliant
+                        isDone && report.dpdpCompliant
                             ? 'DPDP VERIFIED'
                             : 'AWAITING UPLOAD',
                         style: AppTypography.mono(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
-                          color: isDone && report!.dpdpCompliant
+                          color: isDone && report.dpdpCompliant
                               ? AppColors.emerald
                               : AppColors.textSecondary,
                         ),
@@ -75,7 +84,7 @@ class IdCardSection extends StatelessWidget {
                 ),
                 if (isDone)
                   Text(
-                    'Face: ${report!.facePreserved ? "PRESERVED" : "ABSENT"}',
+                    'Face: ${report.facePreserved ? "PRESERVED" : "ABSENT"}',
                     style: AppTypography.mono(
                       fontSize: 11,
                       color: AppColors.textSecondary,
@@ -121,13 +130,23 @@ class IdCardSection extends StatelessWidget {
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // View toggle bar
+                      Row(
+                        children: [
+                          _buildToggleButton(0, 'Redacted ID'),
+                          const SizedBox(width: 8),
+                          _buildToggleButton(1, 'ELA Heatmap'),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // Redacted card preview
+                          // Card Preview Container
                           Container(
-                            width: 180,
-                            height: 115,
+                            width: 220,
+                            height: 140,
                             decoration: BoxDecoration(
                               color: const Color(0xFF18181B),
                               borderRadius: BorderRadius.circular(4),
@@ -135,34 +154,20 @@ class IdCardSection extends StatelessWidget {
                             ),
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(4),
-                              child: Image.network(
-                                idImageUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.badge_outlined,
-                                        size: 28,
-                                        color: Colors.white38,
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Redacted ID Cached',
-                                        style: AppTypography.mono(
-                                          fontSize: 9,
-                                          color: Colors.white70,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                              child: _viewIndex == 0
+                                  ? Image.network(
+                                      idImageUrl,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (context, error, stackTrace) =>
+                                          _buildPlaceholder(
+                                              Icons.badge_outlined, 'Redacted ID Cached'),
+                                    )
+                                  : _buildElaView(report),
                             ),
                           ),
                           const SizedBox(width: 16),
-                          // Attributes & hash details
+
+                          // Attributes, Forensics & hash details
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -177,13 +182,82 @@ class IdCardSection extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 SelectableText(
-                                  report!.sha256,
+                                  report.sha256,
                                   style: AppTypography.mono(
-                                    fontSize: 11,
+                                    fontSize: 10,
                                     color: AppColors.textPrimary,
                                   ),
                                 ),
                                 const SizedBox(height: 10),
+
+                                // Forensics Metrics Row
+                                Row(
+                                  children: [
+                                    if (report.elaScore != null) ...[
+                                      _badgePill(
+                                        'ELA RISK: ${(report.elaScore! * 100).toStringAsFixed(1)}%',
+                                        isError: (report.elaScore ?? 0) > 0.25,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (report.suspiciousBlocksCount != null) ...[
+                                      _badgePill(
+                                        'SUSPICIOUS BLOCKS: ${report.suspiciousBlocksCount}',
+                                        isError: (report.suspiciousBlocksCount ?? 0) > 0,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (report.dpdpMaskedAreaPct != null) ...[
+                                      _badgePill(
+                                        'MASKED: ${report.dpdpMaskedAreaPct!.toStringAsFixed(1)}%',
+                                        isError: false,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+
+                                // Software Flags
+                                if (report.softwareFlags != null &&
+                                    report.softwareFlags!.isNotEmpty) ...[
+                                  Text(
+                                    'SOFTWARE FORGERY FLAGS',
+                                    style: AppTypography.mono(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.crimson,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: report.softwareFlags!.map((flag) {
+                                      return Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.crimsonLight,
+                                          borderRadius: BorderRadius.circular(3),
+                                          border: Border.all(
+                                            color: AppColors.crimson
+                                                .withValues(alpha: 0.3),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          flag,
+                                          style: AppTypography.mono(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.crimson,
+                                          ),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
+
                                 Text(
                                   'ON-DEVICE REDACTION TAGS',
                                   style: AppTypography.mono(
@@ -196,7 +270,7 @@ class IdCardSection extends StatelessWidget {
                                 Wrap(
                                   spacing: 6,
                                   runSpacing: 4,
-                                  children: report!.maskedAttributes.map((attr) {
+                                  children: report.maskedAttributes.map((attr) {
                                     return Container(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 6, vertical: 2),
@@ -237,6 +311,94 @@ class IdCardSection extends StatelessWidget {
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildToggleButton(int index, String label) {
+    final isSelected = _viewIndex == index;
+    return InkWell(
+      onTap: () => setState(() => _viewIndex = index),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.textPrimary : AppColors.canvas,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: isSelected ? AppColors.textPrimary : AppColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: AppTypography.mono(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: isSelected ? Colors.white : AppColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildElaView(IdMaskingReport report) {
+    final rawBase64 = report.elaHeatmapBase64;
+    if (rawBase64 == null || rawBase64.isEmpty) {
+      return _buildPlaceholder(
+          Icons.grain_outlined, 'No ELA Heatmap Generated');
+    }
+
+    try {
+      final clean = rawBase64.contains(',') ? rawBase64.split(',').last : rawBase64;
+      final bytes = base64Decode(clean);
+      return Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) =>
+            _buildPlaceholder(Icons.broken_image, 'Invalid ELA Heatmap Data'),
+      );
+    } catch (_) {
+      return _buildPlaceholder(Icons.broken_image, 'Failed to Decode ELA');
+    }
+  }
+
+  Widget _buildPlaceholder(IconData icon, String label) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 28, color: Colors.white38),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: AppTypography.mono(
+              fontSize: 9,
+              color: Colors.white70,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _badgePill(String label, {required bool isError}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: isError ? AppColors.crimsonLight : AppColors.canvas,
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(
+          color: isError
+              ? AppColors.crimson.withValues(alpha: 0.3)
+              : AppColors.border,
+        ),
+      ),
+      child: Text(
+        label,
+        style: AppTypography.mono(
+          fontSize: 9,
+          fontWeight: FontWeight.w700,
+          color: isError ? AppColors.crimson : AppColors.textPrimary,
+        ),
       ),
     );
   }

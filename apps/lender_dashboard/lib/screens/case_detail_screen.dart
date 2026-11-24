@@ -126,7 +126,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'PDF uploaded & analyzed: ${file.name}',
+                'PDF uploaded and analyzed: ${file.name}',
                 style: AppTypography.mono(fontSize: 12),
               ),
               duration: const Duration(seconds: 2),
@@ -178,6 +178,36 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               'Sample execution failed: $e',
               style: AppTypography.mono(fontSize: 12),
             ),
+            backgroundColor: AppColors.crimson,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _rescoreCase(String policyId) async {
+    setState(() => _isActionRunning = true);
+    try {
+      final res = await widget.gatewayClient.rescoreCase(widget.caseId, policyId: policyId);
+      await _fetchCase(showLoading: false);
+      if (mounted) {
+        setState(() => _isActionRunning = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Case re-scored under ${res.policyName}: ${res.oldVerdict.toApiString()} -> ${res.newVerdict.toApiString()} (${res.oldScore.toStringAsFixed(1)} -> ${res.newScore.toStringAsFixed(1)})',
+              style: AppTypography.mono(fontSize: 11),
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isActionRunning = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Re-score failed: $e', style: AppTypography.mono(fontSize: 11)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -317,6 +347,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           children: [
             _buildTopCommandBar(),
             const Divider(height: 1, color: AppColors.border),
+            if (_case != null) _buildAlertBanners(_case!),
             Expanded(
               child: _isLoading && _case == null
                   ? const Center(
@@ -481,6 +512,62 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   ),
                   const SizedBox(width: 8),
 
+                  // Run Circular Sample
+                  OutlinedButton(
+                    onPressed: _isActionRunning ? null : () => _runSample('circular'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.amber,
+                      side: BorderSide(color: AppColors.amber.withValues(alpha: 0.5)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                    ),
+                    child: Text('Run Circular Sample',
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+                  ),
+                  const SizedBox(width: 8),
+
+                  // Re-Score Policy Menu
+                  PopupMenuButton<String>(
+                    tooltip: 'Re-Score Under Policy',
+                    onSelected: _isActionRunning ? null : _rescoreCase,
+                    itemBuilder: (ctx) => [
+                      const PopupMenuItem(
+                        value: 'balanced_standard',
+                        child: Text('Balanced Standard Policy'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'strict_nbfc',
+                        child: Text('Strict NBFC Policy (Zero Tolerance)'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'instant_micro_loan',
+                        child: Text('Instant Micro-Loan Policy (High Velocity)'),
+                      ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: AppColors.canvas,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.tune, size: 14, color: AppColors.textPrimary),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Policy: ${c.policyName ?? c.policyId}',
+                            style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.arrow_drop_down, size: 14),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+
                   // Approve Loan
                   ElevatedButton(
                     onPressed: _isActionRunning
@@ -552,6 +639,99 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
     );
   }
 
+  Widget _buildAlertBanners(Case c) {
+    final rep = c.pdfReport;
+    final idRep = c.idReport;
+    final cons = c.crossDocConsistency ?? rep?.crossDocConsistency;
+
+    final isRepeatFraud =
+        (rep?.repeatSubmission == true) || (idRep?.repeatSubmission == true);
+    final matchedCases =
+        (rep?.matchedCaseIds ?? idRep?.matchedCaseIds ?? []).join(', ');
+
+    final hasIdentityIssue = cons != null &&
+        (cons.status == 'MISMATCH' || cons.status == 'PARTIAL_MISMATCH');
+
+    if (!isRepeatFraud && !hasIdentityIssue) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      width: double.infinity,
+      color: AppColors.canvas,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      child: Column(
+        children: [
+          if (isRepeatFraud)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.crimsonLight,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: AppColors.crimson.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.crimson),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'REPEAT FRAUD MEMORY ALERT: Document SHA-256 matches prior fraudulent submission across historical case(s): ${matchedCases.isEmpty ? "Historical fraud database" : matchedCases}',
+                      style: AppTypography.mono(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.crimson,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (hasIdentityIssue)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: cons.status == 'MISMATCH'
+                    ? AppColors.crimsonLight
+                    : AppColors.amberLight,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: cons.status == 'MISMATCH'
+                      ? AppColors.crimson.withValues(alpha: 0.4)
+                      : AppColors.amber.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.person_search_outlined,
+                    size: 16,
+                    color: cons.status == 'MISMATCH'
+                        ? AppColors.crimson
+                        : AppColors.amber,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'CROSS-DOCUMENT IDENTITY ALERT: Match Score ${cons.matchScore.toStringAsFixed(1)}% (${cons.status}). Sources: ${cons.comparedSources.join(' vs ')}. Reasons: ${cons.reasons.join('; ')}',
+                      style: AppTypography.mono(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: cons.status == 'MISMATCH'
+                            ? AppColors.crimson
+                            : AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildWorkspace() {
     final c = _case!;
 
@@ -573,7 +753,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               unselectedLabelStyle: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w500),
               tabs: const [
                 Tab(text: 'PDF X-RAY & SUMMARY'),
-                Tab(text: 'BALANCE MATH LEDGER'),
+                Tab(text: 'BALANCE MATH & CASHFLOW'),
                 Tab(text: 'BIOMETRICS & DPDP ID'),
                 Tab(text: 'TRUST TOKEN & TIMELINE'),
               ],
@@ -602,7 +782,11 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildPdfSummaryCard(rep),
+          _buildPdfSummaryCard(rep, c),
+          if (c.scoreBreakdown.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _buildScoreBreakdownCard(c.scoreBreakdown),
+          ],
           const SizedBox(height: 16),
           PdfXrayViewer(report: rep),
         ],
@@ -610,7 +794,92 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
     );
   }
 
-  Widget _buildPdfSummaryCard(ForensicPdfReport? rep) {
+  Widget _buildScoreBreakdownCard(List<ScoreSignal> signals) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'POLICY RISK SCORE SIGNALS & PENALTIES',
+                style: AppTypography.mono(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                '${signals.length} EVALUATED SIGNALS',
+                style: AppTypography.mono(fontSize: 10, color: AppColors.textTertiary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ...signals.map((sig) {
+            final isPenalty = sig.points > 0;
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Container(
+                    width: 60,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isPenalty ? AppColors.crimsonLight : AppColors.canvas,
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(
+                        color: isPenalty
+                            ? AppColors.crimson.withValues(alpha: 0.3)
+                            : AppColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      isPenalty ? '+${sig.points.toStringAsFixed(0)}' : '0',
+                      textAlign: TextAlign.center,
+                      style: AppTypography.mono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: isPenalty ? AppColors.crimson : AppColors.emerald,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 170,
+                    child: Text(
+                      sig.signal,
+                      style: AppTypography.mono(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      sig.detail,
+                      style: AppTypography.sans(fontSize: 11, color: AppColors.textSecondary),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPdfSummaryCard(ForensicPdfReport? rep, Case c) {
     if (rep == null) {
       return Container(
         padding: const EdgeInsets.all(20),
@@ -633,7 +902,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Upload a borrower PDF above or run a clean/tampered sample to inspect font anomalies, metadata, and arithmetic.',
+                    'Upload a borrower PDF above or run a clean, tampered, or circular cashflow sample to inspect font anomalies, metadata, and arithmetic.',
                     style: AppTypography.sans(fontSize: 11, color: AppColors.textSecondary),
                   ),
                 ],
@@ -665,20 +934,41 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   color: AppColors.textSecondary,
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: rep.tamperingDetected ? AppColors.crimsonLight : AppColors.emeraldLight,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  rep.tamperingDetected ? 'TAMPERING DETECTED' : 'PRISTINE DOCUMENT',
-                  style: AppTypography.mono(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: rep.tamperingDetected ? AppColors.crimson : AppColors.emerald,
+              Row(
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: AppColors.canvas,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Text(
+                      'POLICY: ${c.policyName ?? c.policyId.toUpperCase()}',
+                      style: AppTypography.mono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
                   ),
-                ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: rep.tamperingDetected ? AppColors.crimsonLight : AppColors.emeraldLight,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      rep.tamperingDetected ? 'TAMPERING DETECTED' : 'PRISTINE DOCUMENT',
+                      style: AppTypography.mono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: rep.tamperingDetected ? AppColors.crimson : AppColors.emerald,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -688,10 +978,23 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             runSpacing: 8,
             children: [
               _summaryItem('FILE NAME', rep.fileName),
+              _summaryItem('ACCOUNT HOLDER', rep.accountHolderName ?? 'UNEXTRACTED'),
               _summaryItem('PDF PRODUCER', rep.pdfProducer.isEmpty ? 'Standard Core Banking' : rep.pdfProducer),
               _summaryItem('MATH AUDIT', rep.mathAuditPassed ? 'PASSED (0 Discrepancies)' : 'FAILED (Breach Found)'),
               _summaryItem('FONT OUTLIERS', '${rep.fontOutliers.length} detected'),
               _summaryItem('PRODUCER MATCH', rep.producerCheckPassed ? 'PASSED' : 'FLAGGED'),
+              if (rep.whiteoutDetected != null)
+                _summaryItem(
+                  'WHITEOUT LAYER',
+                  rep.whiteoutDetected == true ? 'FLAGGED (HIDDEN MASK)' : 'CLEAR',
+                ),
+              if (rep.incrementalEditsDetected != null)
+                _summaryItem(
+                  'INCREMENTAL EDITS',
+                  rep.incrementalEditsDetected == true
+                      ? 'DETECTED (${rep.eofCount ?? 0} REVISIONS)'
+                      : 'SINGLE REVISION',
+                ),
             ],
           ),
           const SizedBox(height: 10),
@@ -751,6 +1054,8 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
       (m, r) => (r.discrepancy.abs() > m) ? r.discrepancy.abs() : m,
     );
 
+    final cashflow = rep?.cashflowAnalysis;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
@@ -803,10 +1108,208 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               ],
             ),
           ),
+          if (cashflow != null) ...[
+            const SizedBox(height: 16),
+            _buildCashflowCard(cashflow),
+          ],
           const SizedBox(height: 16),
           BalanceAuditTable(
             rows: rows,
             mathAuditPassed: rep?.mathAuditPassed ?? true,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCashflowCard(CashflowAnalysis cf) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'CIRCULAR CASHFLOW & WINDOW-DRESSING ANALYSIS',
+                style: AppTypography.mono(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: cf.verdict == 'ALLOW' || cf.verdict == 'LOW_RISK'
+                      ? AppColors.emeraldLight
+                      : AppColors.crimsonLight,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  'VERDICT: ${cf.verdict}',
+                  style: AppTypography.mono(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: cf.verdict == 'ALLOW' || cf.verdict == 'LOW_RISK'
+                        ? AppColors.emerald
+                        : AppColors.crimson,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 24,
+            runSpacing: 10,
+            children: [
+              _ledgerMetricPill('TOTAL INFLOW', Formatters.inr(cf.totalInflow), AppColors.textPrimary),
+              _ledgerMetricPill('TOTAL OUTFLOW', Formatters.inr(cf.totalOutflow), AppColors.textPrimary),
+              _ledgerMetricPill(
+                'ROUND-TRIP VOL',
+                Formatters.inr(cf.roundTripVolume),
+                cf.roundTripVolume > 0 ? AppColors.crimson : AppColors.emerald,
+              ),
+              _ledgerMetricPill(
+                'ROUND-TRIP RATIO',
+                '${(cf.roundTripRatio * 100).toStringAsFixed(1)}%',
+                cf.roundTripRatio > 0.15 ? AppColors.crimson : AppColors.emerald,
+              ),
+              _ledgerMetricPill(
+                'RISK SCORE',
+                '${cf.cashflowRiskScore.toStringAsFixed(1)}/100',
+                cf.cashflowRiskScore > 30 ? AppColors.crimson : AppColors.emerald,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _badgeItem('WINDOW DRESSING', cf.windowDressingDetected),
+              const SizedBox(width: 8),
+              _badgeItem('SALARY REVERSAL', cf.salaryReversalDetected),
+            ],
+          ),
+          if (cf.circularTransfers.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              'DETECTED CIRCULAR TRANSFERS',
+              style: AppTypography.mono(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.border),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Table(
+                columnWidths: const {
+                  0: FlexColumnWidth(2),
+                  1: FlexColumnWidth(1.2),
+                  2: FlexColumnWidth(1.2),
+                  3: FlexColumnWidth(1.2),
+                  4: FlexColumnWidth(1.2),
+                  5: FlexColumnWidth(0.8),
+                  6: FlexColumnWidth(2.5),
+                },
+                children: [
+                  TableRow(
+                    decoration: const BoxDecoration(color: AppColors.canvas),
+                    children: [
+                      _th('Counterparty'),
+                      _th('Credit Date'),
+                      _th('Debit Date'),
+                      _th('Credit Amt'),
+                      _th('Debit Amt'),
+                      _th('Gap'),
+                      _th('Audit Note'),
+                    ],
+                  ),
+                  ...cf.circularTransfers.map((tx) {
+                    return TableRow(
+                      children: [
+                        _td(tx.counterparty, bold: true),
+                        _td(tx.creditDate),
+                        _td(tx.debitDate),
+                        _td(Formatters.inr(tx.creditAmount), color: AppColors.emerald),
+                        _td(Formatters.inr(tx.debitAmount), color: AppColors.crimson),
+                        _td('${tx.gapDays}d'),
+                        _td(tx.note),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _th(String label) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Text(
+        label,
+        style: AppTypography.mono(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+      ),
+    );
+  }
+
+  Widget _td(String value, {bool bold = false, Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Text(
+        value,
+        style: AppTypography.mono(
+          fontSize: 10,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+          color: color ?? AppColors.textPrimary,
+        ),
+      ),
+    );
+  }
+
+  Widget _badgeItem(String label, bool isFlagged) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: isFlagged ? AppColors.crimsonLight : AppColors.canvas,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: isFlagged
+              ? AppColors.crimson.withValues(alpha: 0.3)
+              : AppColors.border,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isFlagged ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+            size: 12,
+            color: isFlagged ? AppColors.crimson : AppColors.emerald,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$label: ${isFlagged ? "FLAGGED" : "CLEARED"}',
+            style: AppTypography.mono(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: isFlagged ? AppColors.crimson : AppColors.textPrimary,
+            ),
           ),
         ],
       ),
@@ -881,8 +1384,12 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
         final trustCard = TrustTokenCard(
           trustToken: c.trustToken,
           gatewayClient: widget.gatewayClient,
+          onTokenRevoked: () => _fetchCase(showLoading: false),
         );
-        final timeline = AuditTimeline(caseData: c);
+        final timeline = AuditTimeline(
+          caseData: c,
+          gatewayClient: widget.gatewayClient,
+        );
 
         return SingleChildScrollView(
           padding: const EdgeInsets.all(20),
