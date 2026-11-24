@@ -180,6 +180,7 @@ fun BorrowerApp() {
 
         composable(Screen.Completion.route) {
             CompletionScreen(
+                gatewayUrl = activeGatewayUrl,
                 caseId = activeCaseId,
                 onStartNewVerification = {
                     activeCaseId = ""
