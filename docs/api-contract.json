@@ -983,7 +983,8 @@
           "request_body": {
             "content_type": "multipart/form-data",
             "form_fields": {
-              "file": { "type": "file", "format": "application/pdf", "required": true }
+              "file": { "type": "file", "format": "application/pdf", "required": true },
+              "password": { "type": "string", "description": "Optional password for password-protected bank statement PDFs", "required": false }
             }
           },
           "responses": {
@@ -1294,7 +1295,6 @@
             }
           }
         }
-      ]
       ]
     },
     "internal_forensics_worker": [

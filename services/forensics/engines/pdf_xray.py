@@ -168,10 +168,10 @@ def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, An
     return whiteout_bboxes, detected
 
 
-def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
+def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """
     Scan text spans for font name and size distribution.
-    Identify predominant font, and flag font outliers on numeric/amount spans.
+    Identify predominant font, detected font counts, and flag font outliers on numeric/amount spans.
     """
     font_counter: Dict[str, int] = {}
     spans_record: List[Dict[str, Any]] = []
@@ -204,9 +204,13 @@ def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
                     })
 
     if not font_counter:
-        return [], "Unknown"
+        return [], "Unknown", []
 
     dominant_font = max(font_counter.items(), key=lambda x: x[1])[0]
+    fonts_detected = [
+        {"font": k, "count": v}
+        for k, v in sorted(font_counter.items(), key=lambda x: x[1], reverse=True)
+    ]
     outliers: List[Dict[str, Any]] = []
 
     for span in spans_record:
@@ -219,7 +223,7 @@ def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
             if dom_prefix not in span_prefix and span_prefix not in dom_prefix:
                 outliers.append(span)
 
-    return outliers, dominant_font
+    return outliers, dominant_font, fonts_detected
 
 
 def render_annotated_page_png(
@@ -268,24 +272,48 @@ def render_annotated_page_png(
     return f"data:image/png;base64,{b64_str}"
 
 
-def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "statement.pdf") -> Dict[str, Any]:
+def analyze_pdf_document(
+    pdf_bytes: bytes,
+    case_id: str,
+    file_name: str = "statement.pdf",
+    password: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Orchestrate full PDF forensics: metadata inspection, font anomaly detection,
     running balance math audit, byte-level incremental revision check, and whiteout detection.
+    Supports password-protected bank statements.
     """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass:
+        if password:
+            auth_res = doc.authenticate(password)
+            if auth_res == 0:
+                raise ValueError("PDF is password-protected. Incorrect password provided.")
+        else:
+            raise ValueError("PDF is password-protected. Provide the statement password and retry.")
+
     sha256_hash = compute_sha256(pdf_bytes)
+    effective_bytes = doc.tobytes() if password else pdf_bytes
 
     # 1. Metadata check
     meta_result = inspect_metadata(doc)
+    meta = doc.metadata or {}
+    raw_metadata = {
+        "creator": str(meta.get("creator") or "").strip() or "None",
+        "producer": str(meta.get("producer") or "").strip() or "None",
+        "creation_date": str(meta.get("creationDate") or "").strip() or "None",
+        "mod_date": str(meta.get("modDate") or "").strip() or "None",
+        "author": str(meta.get("author") or "").strip() or "None",
+        "title": str(meta.get("title") or "").strip() or "None",
+    }
 
     # 2. Font outliers
-    font_outliers, dominant_font = find_font_outliers(doc)
+    font_outliers, dominant_font, fonts_detected = find_font_outliers(doc)
 
     # 3. Running balance math audit
-    math_result = audit_running_balance(pdf_bytes)
+    math_result = audit_running_balance(effective_bytes, password=password)
 
-    # 4. Incremental revision / %%EOF scan
+    # 4. Incremental revision / %%EOF scan (must run on raw original bytes)
     inc_result = scan_incremental_revisions(pdf_bytes)
 
     # 5. Whiteout & hidden overlap vector layer detection
@@ -314,7 +342,7 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
     annotated_png_data_url = render_annotated_page_png(doc, target_page, flagged_bboxes, dpi=150)
 
     # Cross-document identity & circular cashflow analysis
-    account_holder_name = extract_account_holder_from_pdf(pdf_bytes)
+    account_holder_name = extract_account_holder_from_pdf(effective_bytes)
     cashflow_analysis = analyze_cashflow_graph(math_result.get("balance_rows", []))
 
     # Calculate risk score (0 - 100)
@@ -391,4 +419,8 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
         "whiteout_detected": whiteout_detected,
         "account_holder_name": account_holder_name,
         "cashflow_analysis": cashflow_analysis,
+        "raw_metadata": raw_metadata,
+        "fonts_detected": fonts_detected,
+        "page_count": len(doc),
+        "parsed_row_count": len(math_result.get("balance_rows", [])),
     }

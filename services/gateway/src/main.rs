@@ -96,7 +96,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         )
         .init();
 
-    let data_dir = PathBuf::from("services/gateway/data");
+    let data_dir = if std::path::Path::new("services/gateway/data").exists()
+        || std::path::Path::new("services/gateway").exists()
+    {
+        PathBuf::from("services/gateway/data")
+    } else {
+        PathBuf::from("data")
+    };
     let upload_dir = data_dir.join("uploads");
     fs::create_dir_all(&upload_dir)?;
 

@@ -177,6 +177,24 @@ pub struct ForensicPdfReport {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_doc_consistency: Option<CrossDocConsistency>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fonts_detected: Option<Vec<FontDetected>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parsed_row_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontDetected {
+    pub font: String,
+    pub count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

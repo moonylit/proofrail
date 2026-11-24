@@ -390,6 +390,10 @@ mod tests {
             account_holder_name: None,
             cashflow_analysis: None,
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -422,6 +426,10 @@ mod tests {
             account_holder_name: None,
             cashflow_analysis: None,
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -454,6 +462,10 @@ mod tests {
             account_holder_name: None,
             cashflow_analysis: None,
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -486,6 +498,10 @@ mod tests {
             account_holder_name: None,
             cashflow_analysis: None,
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let id = IdMaskingReport {
@@ -536,6 +552,10 @@ mod tests {
             account_holder_name: None,
             cashflow_analysis: None,
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -589,6 +609,10 @@ mod tests {
             account_holder_name: Some("Rohan Mehta".to_string()),
             cashflow_analysis: Some(cashflow),
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -630,6 +654,10 @@ mod tests {
             account_holder_name: Some("Rohan Mehta".to_string()),
             cashflow_analysis: None,
             cross_doc_consistency: Some(cross_doc),
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -678,6 +706,10 @@ mod tests {
             account_holder_name: Some("Rohan Mehta".to_string()),
             cashflow_analysis: Some(cashflow),
             cross_doc_consistency: None,
+            raw_metadata: None,
+            fonts_detected: None,
+            page_count: None,
+            parsed_row_count: None,
         };
 
         // Under balanced standard: 25.0 points triggers FLAG (thresholds: 25.0 flag, 70.0 block)

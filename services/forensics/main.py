@@ -6,8 +6,15 @@ color-flash reflection liveness verification, and ID Error Level Analysis (ELA).
 
 import io
 import json
+import sys
 import zipfile
+from pathlib import Path
 from typing import List, Optional
+
+# Ensure repo root is on sys.path
+repo_root = str(Path(__file__).resolve().parent.parent.parent)
+if repo_root not in sys.path:
+    sys.path.insert(0, repo_root)
 
 import cv2
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
@@ -49,11 +56,13 @@ async def health_check():
 async def analyze_pdf_endpoint(
     case_id: str = Form(...),
     file: UploadFile = File(...),
+    password: Optional[str] = Form(None),
 ):
     """
     Forensically analyze bank statement PDF.
     Extracts metadata anomalies, font outliers, byte-level incremental edits,
     whiteout vector layers, and audits running balance math.
+    Supports password-protected bank statements.
     """
     if not file.filename:
         raise HTTPException(
@@ -85,8 +94,20 @@ async def analyze_pdf_endpoint(
             pdf_bytes=content,
             case_id=case_id,
             file_name=file.filename,
+            password=password,
         )
         return report
+    except ValueError as ve:
+        err_msg = str(ve)
+        if "password-protected" in err_msg.lower():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=err_msg,
+            )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=err_msg,
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

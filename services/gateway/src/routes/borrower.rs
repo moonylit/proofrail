@@ -33,6 +33,7 @@ pub async fn upload_bank_pdf(
 
     let mut file_bytes = None;
     let mut file_name = "statement.pdf".to_string();
+    let mut password = None;
 
     while let Ok(Some(field)) = multipart.next_field().await {
         let name = field.name().unwrap_or_default().to_string();
@@ -42,6 +43,13 @@ pub async fn upload_bank_pdf(
             }
             if let Ok(bytes) = field.bytes().await {
                 file_bytes = Some(bytes);
+            }
+        } else if name == "password" {
+            if let Ok(text) = field.text().await {
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() {
+                    password = Some(trimmed);
+                }
             }
         }
     }
@@ -58,9 +66,13 @@ pub async fn upload_bank_pdf(
         .mime_str("application/pdf")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
-    let form = Form::new()
+    let mut form = Form::new()
         .text("case_id", case_id.clone())
         .part("file", part);
+
+    if let Some(pwd) = password {
+        form = form.text("password", pwd);
+    }
 
     let res = state
         .http_client
@@ -70,9 +82,20 @@ pub async fn upload_bank_pdf(
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("Python forensics worker error: {}", e)}))))?;
 
-    if !res.status().is_success() {
+    let status_code = res.status();
+    if !status_code.is_success() {
         let err_text = res.text().await.unwrap_or_default();
-        return Err((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("Worker returned error: {}", err_text)}))));
+        let client_status = if status_code == reqwest::StatusCode::BAD_REQUEST {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::BAD_GATEWAY
+        };
+        let err_msg = if let Ok(val) = serde_json::from_str::<serde_json::Value>(&err_text) {
+            val.get("detail").and_then(|v| v.as_str()).unwrap_or(&err_text).to_string()
+        } else {
+            err_text
+        };
+        return Err((client_status, Json(json!({"error": err_msg}))));
     }
 
     let mut report: ForensicPdfReport = res
