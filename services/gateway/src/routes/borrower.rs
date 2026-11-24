@@ -14,6 +14,7 @@ use crate::{
     models::*,
     routes::lender::AppState,
     verdict,
+    webhooks,
 };
 
 pub async fn upload_bank_pdf(
@@ -143,13 +144,25 @@ pub async fn upload_bank_pdf(
     let _ = db::append_ledger_entry(&state.db, &case_id, "PDF_ANALYZED", "borrower", &report_str).await;
 
     // Issue Trust Token
-    let token_payload = verdict::create_trust_token_payload(
-        &case_id,
-        &existing_case.borrower_id,
-        Some(&report),
-        existing_case.liveness_report.as_ref(),
-        existing_case.id_report.as_ref(),
-    );
+    let active_policy = db::get_active_policy(&state.db).await.ok();
+    let token_payload = match &active_policy {
+        Some(pol) => verdict::create_trust_token_payload_with_policy(
+            &pol.rules,
+            Some(&pol.policy_id),
+            &case_id,
+            &existing_case.borrower_id,
+            Some(&report),
+            existing_case.liveness_report.as_ref(),
+            existing_case.id_report.as_ref(),
+        ),
+        None => verdict::create_trust_token_payload(
+            &case_id,
+            &existing_case.borrower_id,
+            Some(&report),
+            existing_case.liveness_report.as_ref(),
+            existing_case.id_report.as_ref(),
+        ),
+    };
 
     let token = state
         .crypto
@@ -186,7 +199,23 @@ pub async fn upload_bank_pdf(
         json!({
             "verdict": token.payload.verdict,
             "composite_score": token.payload.composite_score,
-            "trust_token": token,
+            "trust_token": &token,
+        }),
+    );
+
+    // Dispatch webhook event
+    webhooks::dispatch_event(
+        state.db.clone(),
+        state.http_client.clone(),
+        "TRUST_TOKEN_ISSUED".to_string(),
+        Some(case_id.clone()),
+        json!({
+            "case_id": &case_id,
+            "token_id": &token.payload.token_id,
+            "verdict": token.payload.verdict,
+            "composite_score": token.payload.composite_score,
+            "policy_id": token.payload.policy_id,
+            "issued_at": token.payload.issued_at,
         }),
     );
 
@@ -335,13 +364,25 @@ pub async fn upload_id_card(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
     // Issue updated Trust Token reflecting ID verification findings
-    let token_payload = verdict::create_trust_token_payload(
-        &case_id,
-        &existing_case.borrower_id,
-        existing_case.pdf_report.as_ref(),
-        existing_case.liveness_report.as_ref(),
-        Some(&report),
-    );
+    let active_policy = db::get_active_policy(&state.db).await.ok();
+    let token_payload = match &active_policy {
+        Some(pol) => verdict::create_trust_token_payload_with_policy(
+            &pol.rules,
+            Some(&pol.policy_id),
+            &case_id,
+            &existing_case.borrower_id,
+            existing_case.pdf_report.as_ref(),
+            existing_case.liveness_report.as_ref(),
+            Some(&report),
+        ),
+        None => verdict::create_trust_token_payload(
+            &case_id,
+            &existing_case.borrower_id,
+            existing_case.pdf_report.as_ref(),
+            existing_case.liveness_report.as_ref(),
+            Some(&report),
+        ),
+    };
 
     let token = state
         .crypto
@@ -377,7 +418,23 @@ pub async fn upload_id_card(
         json!({
             "verdict": token.payload.verdict,
             "composite_score": token.payload.composite_score,
-            "trust_token": token,
+            "trust_token": &token,
+        }),
+    );
+
+    // Dispatch webhook event
+    webhooks::dispatch_event(
+        state.db.clone(),
+        state.http_client.clone(),
+        "TRUST_TOKEN_ISSUED".to_string(),
+        Some(case_id.clone()),
+        json!({
+            "case_id": &case_id,
+            "token_id": &token.payload.token_id,
+            "verdict": token.payload.verdict,
+            "composite_score": token.payload.composite_score,
+            "policy_id": token.payload.policy_id,
+            "issued_at": token.payload.issued_at,
         }),
     );
 
@@ -474,13 +531,25 @@ pub async fn upload_liveness(
     let _ = db::append_ledger_entry(&state.db, &case_id, "LIVENESS_ANALYZED", "borrower", &report_str).await;
 
     // Issue updated Trust Token
-    let token_payload = verdict::create_trust_token_payload(
-        &case_id,
-        &existing_case.borrower_id,
-        existing_case.pdf_report.as_ref(),
-        Some(&report),
-        existing_case.id_report.as_ref(),
-    );
+    let active_policy = db::get_active_policy(&state.db).await.ok();
+    let token_payload = match &active_policy {
+        Some(pol) => verdict::create_trust_token_payload_with_policy(
+            &pol.rules,
+            Some(&pol.policy_id),
+            &case_id,
+            &existing_case.borrower_id,
+            existing_case.pdf_report.as_ref(),
+            Some(&report),
+            existing_case.id_report.as_ref(),
+        ),
+        None => verdict::create_trust_token_payload(
+            &case_id,
+            &existing_case.borrower_id,
+            existing_case.pdf_report.as_ref(),
+            Some(&report),
+            existing_case.id_report.as_ref(),
+        ),
+    };
 
     let token = state
         .crypto
@@ -517,7 +586,23 @@ pub async fn upload_liveness(
         json!({
             "verdict": token.payload.verdict,
             "composite_score": token.payload.composite_score,
-            "trust_token": token,
+            "trust_token": &token,
+        }),
+    );
+
+    // Dispatch webhook event
+    webhooks::dispatch_event(
+        state.db.clone(),
+        state.http_client.clone(),
+        "TRUST_TOKEN_ISSUED".to_string(),
+        Some(case_id.clone()),
+        json!({
+            "case_id": &case_id,
+            "token_id": &token.payload.token_id,
+            "verdict": token.payload.verdict,
+            "composite_score": token.payload.composite_score,
+            "policy_id": token.payload.policy_id,
+            "issued_at": token.payload.issued_at,
         }),
     );
 

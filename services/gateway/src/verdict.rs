@@ -1,7 +1,9 @@
 use sha2::Digest;
 use crate::models::*;
+use crate::policy::PolicyRules;
 
-pub fn compute_composite_verdict(
+pub fn evaluate_case_with_policy(
+    policy: &PolicyRules,
     pdf_report: Option<&ForensicPdfReport>,
     liveness_report: Option<&LivenessReport>,
     id_report: Option<&IdMaskingReport>,
@@ -10,38 +12,42 @@ pub fn compute_composite_verdict(
     let mut is_block = false;
     let mut is_flag = false;
 
-    // 1. Bank statement math violations (40 pts)
+    // 1. Bank statement math violations
     if let Some(pdf) = pdf_report {
         let math_violations = pdf.balance_rows.iter().filter(|r| !r.is_math_valid).count();
         if !pdf.math_audit_passed || math_violations > 0 {
             score_breakdown.push(ScoreSignal {
                 signal: "MATH_VIOLATION".to_string(),
-                points: 40.0,
+                points: policy.weight_math_failure,
                 detail: format!(
                     "Discrepancy detected in bank statement running balance calculation ({} invalid row(s))",
                     math_violations.max(1)
                 ),
             });
-            is_block = true;
+            if policy.hard_block_on_math_failure {
+                is_block = true;
+            } else {
+                is_flag = true;
+            }
         }
 
-        // 2. Font outliers (25 pts)
+        // 2. Font outliers
         if !pdf.font_outliers.is_empty() {
             score_breakdown.push(ScoreSignal {
                 signal: "FONT_OUTLIER".to_string(),
-                points: 25.0,
+                points: policy.weight_font_outlier,
                 detail: format!("{} font outlier(s) detected with disparate rendering properties", pdf.font_outliers.len()),
             });
             is_flag = true;
         }
 
-        // 3. Whiteout overlay or incremental %%EOF revisions (45 pts)
+        // 3. Whiteout overlay or incremental %%EOF revisions
         let whiteout = pdf.whiteout_detected.unwrap_or(false);
         let incremental = pdf.incremental_edits_detected.unwrap_or(false);
         if whiteout || incremental {
             score_breakdown.push(ScoreSignal {
                 signal: "PDF_STRUCTURAL_TAMPERING".to_string(),
-                points: 45.0,
+                points: policy.weight_whiteout_or_incremental,
                 detail: format!(
                     "Structural tampering detected (whiteout overlay: {}, incremental revisions: {})",
                     whiteout, incremental
@@ -54,29 +60,29 @@ pub fn compute_composite_verdict(
         if !pdf.producer_check_passed {
             score_breakdown.push(ScoreSignal {
                 signal: "SUSPICIOUS_PDF_PRODUCER".to_string(),
-                points: 20.0,
+                points: policy.weight_metadata_tamper,
                 detail: format!("PDF producer '{}' indicates digital editing software", pdf.pdf_producer),
             });
             is_flag = true;
         }
 
-        // Cross-case duplicate hash on bank statement (60 pts)
+        // Cross-case duplicate hash on bank statement
         if pdf.repeat_submission.unwrap_or(false) {
             let matched = pdf.matched_case_ids.as_deref().unwrap_or(&[]).join(", ");
             score_breakdown.push(ScoreSignal {
                 signal: "DUPLICATE_CROSS_CASE_HASH".to_string(),
-                points: 60.0,
+                points: policy.weight_duplicate_hash,
                 detail: format!("Bank statement SHA-256 hash was previously submitted in prior case(s): {}", matched),
             });
             is_block = true;
         }
 
-        // Circular Cashflow & Round-Tripping (45 pts for CIRCULAR_FRAUD / 25 pts for SUSPICIOUS)
+        // Circular Cashflow & Round-Tripping
         if let Some(cf) = &pdf.cashflow_analysis {
             if cf.verdict == "CIRCULAR_FRAUD" {
                 score_breakdown.push(ScoreSignal {
                     signal: "CIRCULAR_CASHFLOW_FRAUD".to_string(),
-                    points: 45.0,
+                    points: policy.weight_circular_fraud,
                     detail: format!(
                         "Circular round-tripping fraud detected ({} circular transfer pairs, volume: INR {:.2}, ratio: {:.1}%)",
                         cf.circular_transfers.len(),
@@ -88,7 +94,7 @@ pub fn compute_composite_verdict(
             } else if cf.verdict == "SUSPICIOUS" {
                 score_breakdown.push(ScoreSignal {
                     signal: "SUSPICIOUS_CASHFLOW_ANOMALY".to_string(),
-                    points: 25.0,
+                    points: policy.weight_circular_suspicious,
                     detail: format!(
                         "Suspicious cashflow patterns detected (window dressing: {}, salary reversal: {})",
                         cf.window_dressing_detected,
@@ -99,19 +105,23 @@ pub fn compute_composite_verdict(
             }
         }
 
-        // Cross-Document Identity Consistency (55 pts for MISMATCH / 20 pts for PARTIAL_MISMATCH)
+        // Cross-Document Identity Consistency
         if let Some(cross_doc) = &pdf.cross_doc_consistency {
             if cross_doc.status == "MISMATCH" {
                 score_breakdown.push(ScoreSignal {
                     signal: "IDENTITY_MISMATCH".to_string(),
-                    points: 55.0,
+                    points: policy.weight_identity_mismatch,
                     detail: "ACCOUNT HOLDER NAME MISMATCH BETWEEN LOAN APPLICATION AND BANK STATEMENT".to_string(),
                 });
-                is_block = true;
+                if policy.hard_block_on_identity_mismatch {
+                    is_block = true;
+                } else {
+                    is_flag = true;
+                }
             } else if cross_doc.status == "PARTIAL_MISMATCH" {
                 score_breakdown.push(ScoreSignal {
                     signal: "IDENTITY_PARTIAL_MISMATCH".to_string(),
-                    points: 20.0,
+                    points: policy.weight_identity_partial_mismatch,
                     detail: format!(
                         "Partial name overlap across application and bank statement (score: {:.1})",
                         cross_doc.match_score
@@ -122,7 +132,7 @@ pub fn compute_composite_verdict(
         }
     }
 
-    // 4. ID image tampering via ELA / editing software signatures (50 pts / 25 pts)
+    // 4. ID image tampering via ELA / editing software signatures
     if let Some(id) = id_report {
         let is_id_tampered = id.verdict.as_deref() == Some("TAMPERED")
             || id.ela_score.unwrap_or(0.0) >= 60.0
@@ -133,7 +143,7 @@ pub fn compute_composite_verdict(
         if is_id_tampered {
             score_breakdown.push(ScoreSignal {
                 signal: "ID_IMAGE_TAMPERING".to_string(),
-                points: 50.0,
+                points: policy.weight_id_ela_tamper,
                 detail: format!(
                     "ID forgery detected via Error Level Analysis (ELA: {:.1}) or software metadata flags ({:?})",
                     id.ela_score.unwrap_or(0.0),
@@ -144,25 +154,25 @@ pub fn compute_composite_verdict(
         } else if is_id_suspicious {
             score_breakdown.push(ScoreSignal {
                 signal: "ID_IMAGE_SUSPICIOUS".to_string(),
-                points: 25.0,
+                points: policy.weight_id_ela_suspicious,
                 detail: format!("Moderate ELA variance detected on ID card (ELA: {:.1})", id.ela_score.unwrap_or(0.0)),
             });
             is_flag = true;
         }
 
-        // Cross-case duplicate hash on ID card (60 pts)
+        // Cross-case duplicate hash on ID card
         if id.repeat_submission.unwrap_or(false) {
             let matched = id.matched_case_ids.as_deref().unwrap_or(&[]).join(", ");
             score_breakdown.push(ScoreSignal {
                 signal: "DUPLICATE_CROSS_CASE_HASH".to_string(),
-                points: 60.0,
+                points: policy.weight_duplicate_hash,
                 detail: format!("ID card SHA-256 hash was previously submitted in prior case(s): {}", matched),
             });
             is_block = true;
         }
     }
 
-    // 5. Liveness spoof / screen moiré / micro-motion (50 pts)
+    // 5. Liveness spoof / screen moiré / micro-motion
     if let Some(live) = liveness_report {
         let moire_high = live.moire_score.unwrap_or(0.0) >= 30.0;
         let no_motion = live.motion_detected == Some(false);
@@ -171,7 +181,7 @@ pub fn compute_composite_verdict(
         if spoof_suspected {
             score_breakdown.push(ScoreSignal {
                 signal: "LIVENESS_SPOOF_DETECTED".to_string(),
-                points: 50.0,
+                points: policy.weight_liveness_spoof,
                 detail: format!(
                     "Anti-spoof verification failed (passed: {}, moire: {:.1}, motion: {:?})",
                     live.passed,
@@ -179,7 +189,11 @@ pub fn compute_composite_verdict(
                     live.motion_detected
                 ),
             });
-            is_block = true;
+            if policy.hard_block_on_spoof {
+                is_block = true;
+            } else {
+                is_flag = true;
+            }
         } else if live.risk_score >= 20.0 {
             score_breakdown.push(ScoreSignal {
                 signal: "LIVENESS_LOW_CONFIDENCE".to_string(),
@@ -192,15 +206,24 @@ pub fn compute_composite_verdict(
 
     let total_points: f64 = score_breakdown.iter().map(|s| s.points).sum();
 
-    let (verdict, composite_score) = if is_block || total_points >= 60.0 {
+    let (verdict, composite_score) = if is_block || total_points >= policy.block_threshold {
         (RiskVerdict::Block, f64::clamp(total_points.max(88.0), 80.0, 100.0))
-    } else if is_flag || total_points >= 20.0 {
+    } else if is_flag || total_points >= policy.flag_threshold {
         (RiskVerdict::Flag, f64::clamp(total_points.max(35.0), 30.0, 55.0))
     } else {
         (RiskVerdict::Allow, f64::clamp(total_points, 0.0, 15.0))
     };
 
     (verdict, (composite_score * 10.0).round() / 10.0, score_breakdown)
+}
+
+#[allow(dead_code)]
+pub fn compute_composite_verdict(
+    pdf_report: Option<&ForensicPdfReport>,
+    liveness_report: Option<&LivenessReport>,
+    id_report: Option<&IdMaskingReport>,
+) -> (RiskVerdict, f64, Vec<ScoreSignal>) {
+    evaluate_case_with_policy(&PolicyRules::balanced_standard(), pdf_report, liveness_report, id_report)
 }
 
 pub fn create_trust_token_payload(
@@ -210,7 +233,28 @@ pub fn create_trust_token_payload(
     liveness_report: Option<&LivenessReport>,
     id_report: Option<&IdMaskingReport>,
 ) -> TrustTokenPayload {
-    let (verdict, composite_score, score_breakdown) = compute_composite_verdict(pdf_report, liveness_report, id_report);
+    create_trust_token_payload_with_policy(
+        &PolicyRules::balanced_standard(),
+        Some("balanced_standard"),
+        case_id,
+        borrower_id,
+        pdf_report,
+        liveness_report,
+        id_report,
+    )
+}
+
+pub fn create_trust_token_payload_with_policy(
+    policy: &PolicyRules,
+    policy_id: Option<&str>,
+    case_id: &str,
+    borrower_id: &str,
+    pdf_report: Option<&ForensicPdfReport>,
+    liveness_report: Option<&LivenessReport>,
+    id_report: Option<&IdMaskingReport>,
+) -> TrustTokenPayload {
+    let (verdict, composite_score, score_breakdown) =
+        evaluate_case_with_policy(policy, pdf_report, liveness_report, id_report);
 
     let pdf_forensics_check = if let Some(pdf) = pdf_report {
         let status = if !pdf.producer_check_passed || !pdf.font_outliers.is_empty() {
@@ -295,6 +339,8 @@ pub fn create_trust_token_payload(
     TrustTokenPayload {
         token_id: None,
         key_id: None,
+        policy_id: policy_id.map(String::from),
+        policy_name: None,
         issuer: "ProofRail-Gateway-v1".to_string(),
         case_id: case_id.to_string(),
         borrower_id: borrower_id.to_string(),
@@ -593,5 +639,57 @@ mod tests {
         assert!(id_signal.is_some());
         assert_eq!(id_signal.unwrap().points, 55.0);
         assert!(id_signal.unwrap().detail.contains("ACCOUNT HOLDER NAME MISMATCH"));
+    }
+
+    #[test]
+    fn test_borderline_case_rescore_with_strict_policy() {
+        let cashflow = CashflowAnalysis {
+            circular_transfers: vec![],
+            window_dressing_detected: true,
+            salary_reversal_detected: false,
+            total_inflow: 100000.0,
+            total_outflow: 90000.0,
+            round_trip_volume: 0.0,
+            round_trip_ratio: 0.0,
+            cashflow_risk_score: 30.0,
+            verdict: "SUSPICIOUS".to_string(),
+            reasons: vec!["Window dressing inflow spike near statement end".to_string()],
+        };
+
+        let pdf = ForensicPdfReport {
+            case_id: "test-borderline".to_string(),
+            file_name: "borderline.pdf".to_string(),
+            sha256: "hash-borderline".to_string(),
+            tampering_detected: false,
+            producer_check_passed: true,
+            pdf_producer: "ReportLab".to_string(),
+            font_outliers: vec![],
+            math_audit_passed: true,
+            balance_rows: vec![],
+            annotated_pages: vec![],
+            risk_score: 25.0,
+            verdict: Some("FLAG".to_string()),
+            reasons: None,
+            incremental_edits_detected: None,
+            eof_count: None,
+            whiteout_detected: None,
+            repeat_submission: None,
+            matched_case_ids: None,
+            account_holder_name: Some("Rohan Mehta".to_string()),
+            cashflow_analysis: Some(cashflow),
+            cross_doc_consistency: None,
+        };
+
+        // Under balanced standard: 25.0 points triggers FLAG (thresholds: 25.0 flag, 70.0 block)
+        let standard_rules = PolicyRules::balanced_standard();
+        let (verdict_std, score_std, _) = evaluate_case_with_policy(&standard_rules, Some(&pdf), None, None);
+        assert_eq!(verdict_std, RiskVerdict::Flag);
+        assert!(score_std >= 30.0 && score_std <= 55.0);
+
+        // Under strict NBFC: circular suspicious points is 45.0 (thresholds: 15.0 flag, 45.0 block) -> triggers BLOCK!
+        let strict_rules = PolicyRules::strict_nbfc();
+        let (verdict_strict, score_strict, _) = evaluate_case_with_policy(&strict_rules, Some(&pdf), None, None);
+        assert_eq!(verdict_strict, RiskVerdict::Block);
+        assert!(score_strict >= 80.0);
     }
 }
