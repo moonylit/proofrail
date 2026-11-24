@@ -1,18 +1,331 @@
 import 'package:material_ui/material_ui.dart';
 import '../models/case_models.dart';
+import '../models/governance_models.dart';
+import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
 
-class AuditTimeline extends StatelessWidget {
+class AuditTimeline extends StatefulWidget {
   final Case caseData;
+  final GatewayClient? gatewayClient;
 
-  const AuditTimeline({super.key, required this.caseData});
+  const AuditTimeline({
+    super.key,
+    required this.caseData,
+    this.gatewayClient,
+  });
+
+  @override
+  State<AuditTimeline> createState() => _AuditTimelineState();
+}
+
+class _AuditTimelineState extends State<AuditTimeline> {
+  int _viewIndex = 0; // 0: Milestones, 1: Hash Chain Ledger
+  bool _isLoadingLedger = false;
+  CaseAuditResponse? _caseAudit;
+  String? _ledgerError;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.gatewayClient != null) {
+      _loadLedger();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AuditTimeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.caseData.id != widget.caseData.id &&
+        widget.gatewayClient != null) {
+      _loadLedger();
+    }
+  }
+
+  Future<void> _loadLedger() async {
+    if (widget.gatewayClient == null) return;
+    setState(() {
+      _isLoadingLedger = true;
+      _ledgerError = null;
+    });
+
+    try {
+      final res = await widget.gatewayClient!.getCaseAuditLedger(widget.caseData.id);
+      if (mounted) {
+        setState(() {
+          _caseAudit = res;
+          _isLoadingLedger = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _ledgerError = e.toString();
+          _isLoadingLedger = false;
+        });
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final caseData = widget.caseData;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'FORENSIC AUDIT TIMELINE',
+                style: AppTypography.mono(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              Row(
+                children: [
+                  _tabBtn(0, 'Milestones'),
+                  const SizedBox(width: 6),
+                  _tabBtn(1, 'Hash Chain'),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1, color: AppColors.border),
+          const SizedBox(height: 16),
+          if (_viewIndex == 0)
+            _buildMilestones(caseData)
+          else
+            _buildHashChainView(),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabBtn(int index, String label) {
+    final isSelected = _viewIndex == index;
+    return InkWell(
+      onTap: () {
+        setState(() => _viewIndex = index);
+        if (index == 1 && _caseAudit == null && !_isLoadingLedger) {
+          _loadLedger();
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.textPrimary : AppColors.canvas,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: isSelected ? AppColors.textPrimary : AppColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: AppTypography.mono(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: isSelected ? Colors.white : AppColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHashChainView() {
+    if (_isLoadingLedger) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.textPrimary),
+        ),
+      );
+    }
+
+    if (_ledgerError != null) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Text(
+              'Failed to load audit chain: $_ledgerError',
+              style: AppTypography.mono(fontSize: 11, color: AppColors.crimson),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: _loadLedger,
+              child: Text('Retry', style: AppTypography.mono(fontSize: 11)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final audit = _caseAudit;
+    if (audit == null || audit.entries.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Center(
+          child: Text(
+            'No hash-chained audit ledger events recorded for this case yet.',
+            style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Chain verification status
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: audit.chainValid ? AppColors.emeraldLight : AppColors.crimsonLight,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(
+              color: audit.chainValid
+                  ? AppColors.emerald.withValues(alpha: 0.3)
+                  : AppColors.crimson.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                audit.chainValid ? Icons.lock_outline : Icons.broken_image_outlined,
+                size: 14,
+                color: audit.chainValid ? AppColors.emerald : AppColors.crimson,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                audit.chainValid
+                    ? 'HASH CHAIN VERIFIED — ALL PREV HASH LINKS CRYPTOGRAPHICALLY VALID'
+                    : 'CHAIN INTEGRITY COMPROMISED — HASH MISMATCH DETECTED',
+                style: AppTypography.mono(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: audit.chainValid ? AppColors.emerald : AppColors.crimson,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${audit.totalEntries} ENTRIES',
+                style: AppTypography.mono(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: audit.chainValid ? AppColors.emerald : AppColors.crimson,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Entries list
+        ...audit.entries.map((entry) => _buildLedgerEntryRow(entry)),
+      ],
+    );
+  }
+
+  Widget _buildLedgerEntryRow(AuditLedgerEntry entry) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.canvas,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.textPrimary,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: Text(
+                      '#${entry.sequence}',
+                      style: AppTypography.mono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    entry.eventType,
+                    style: AppTypography.mono(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                Formatters.compactDateTime(entry.timestamp),
+                style: AppTypography.mono(fontSize: 10, color: AppColors.textTertiary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _hashRow('ENTRY HASH', entry.entryHash),
+          const SizedBox(height: 4),
+          _hashRow('PREV HASH', entry.prevHash),
+          if (entry.payloadHash.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            _hashRow('PAYLOAD HASH', entry.payloadHash),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _hashRow(String label, String hash) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 90,
+          child: Text(
+            label,
+            style: AppTypography.mono(fontSize: 9, color: AppColors.textTertiary, fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            hash,
+            style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMilestones(Case caseData) {
     final milestones = <_TimelineItem>[
       _TimelineItem(
         title: 'Case Initialized & Challenge Generated',
-        subtitle: 'Borrower ID: ${caseData.borrowerId} • Amount: ${Formatters.inr(caseData.requestedAmount)}',
+        subtitle:
+            'Borrower ID: ${caseData.borrowerId} • Amount: ${Formatters.inr(caseData.requestedAmount)}',
         timestamp: Formatters.compactDateTime(caseData.createdAt),
         isCompleted: true,
         statusColor: AppColors.emerald,
@@ -130,51 +443,12 @@ class AuditTimeline extends StatelessWidget {
       ),
     ];
 
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.border),
-      ),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'FORENSIC AUDIT TIMELINE',
-                style: AppTypography.mono(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppColors.canvas,
-                  borderRadius: BorderRadius.circular(3),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  'IMMUTABLE EVENT LOG',
-                  style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: AppColors.border),
-          const SizedBox(height: 20),
-          ...List.generate(milestones.length, (i) {
-            final item = milestones[i];
-            final isLast = (i == milestones.length - 1);
-            return _buildTimelineStep(item, isLast: isLast);
-          }),
-        ],
-      ),
+    return Column(
+      children: List.generate(milestones.length, (i) {
+        final item = milestones[i];
+        final isLast = (i == milestones.length - 1);
+        return _buildTimelineStep(item, isLast: isLast);
+      }),
     );
   }
 
@@ -183,7 +457,6 @@ class AuditTimeline extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Vertical line & marker column
           SizedBox(
             width: 24,
             child: Column(
@@ -199,7 +472,6 @@ class AuditTimeline extends StatelessWidget {
                       BoxShadow(
                         color: item.statusColor.withValues(alpha: 0.3),
                         blurRadius: 4,
-                        spreadRadius: 1,
                       ),
                     ],
                   ),
@@ -207,15 +479,15 @@ class AuditTimeline extends StatelessWidget {
                 if (!isLast)
                   Expanded(
                     child: Container(
-                      width: 1.5,
+                      width: 2,
                       color: AppColors.border,
+                      margin: const EdgeInsets.symmetric(vertical: 4),
                     ),
                   ),
               ],
             ),
           ),
           const SizedBox(width: 12),
-          // Event content
           Expanded(
             child: Padding(
               padding: EdgeInsets.only(bottom: isLast ? 0 : 24),
@@ -225,26 +497,24 @@ class AuditTimeline extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Expanded(
-                        child: Text(
-                          item.title,
-                          style: AppTypography.mono(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: item.isCompleted ? AppColors.textPrimary : AppColors.textSecondary,
-                          ),
+                      Text(
+                        item.title,
+                        style: AppTypography.sans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
                         ),
                       ),
                       Text(
                         item.timestamp,
                         style: AppTypography.mono(
-                          fontSize: 11,
+                          fontSize: 10,
                           color: AppColors.textTertiary,
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 2),
                   Text(
                     item.subtitle,
                     style: AppTypography.sans(
@@ -255,7 +525,8 @@ class AuditTimeline extends StatelessWidget {
                   if (item.details != null && item.details!.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: AppColors.canvas,
                         borderRadius: BorderRadius.circular(4),
@@ -263,12 +534,15 @@ class AuditTimeline extends StatelessWidget {
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: item.details!.map((d) {
+                        children: item.details!.map((detail) {
                           return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 1.5),
+                            padding: const EdgeInsets.symmetric(vertical: 1),
                             child: Text(
-                              d,
-                              style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary),
+                              detail,
+                              style: AppTypography.mono(
+                                fontSize: 10,
+                                color: AppColors.textSecondary,
+                              ),
                             ),
                           );
                         }).toList(),

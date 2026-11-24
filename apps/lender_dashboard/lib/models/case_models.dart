@@ -136,6 +136,10 @@ enum WebSocketEventType {
   livenessAnalyzed,
   verdictIssued,
   lenderDecision,
+  caseRescored,
+  policyActivated,
+  webhookRegistered,
+  trustTokenRevoked,
   unknown;
 
   static WebSocketEventType fromString(String val) {
@@ -152,6 +156,14 @@ enum WebSocketEventType {
         return WebSocketEventType.verdictIssued;
       case 'LENDER_DECISION':
         return WebSocketEventType.lenderDecision;
+      case 'CASE_RESCORED':
+        return WebSocketEventType.caseRescored;
+      case 'POLICY_ACTIVATED':
+        return WebSocketEventType.policyActivated;
+      case 'WEBHOOK_REGISTERED':
+        return WebSocketEventType.webhookRegistered;
+      case 'TRUST_TOKEN_REVOKED':
+        return WebSocketEventType.trustTokenRevoked;
       default:
         return WebSocketEventType.unknown;
     }
@@ -171,6 +183,14 @@ enum WebSocketEventType {
         return 'VERDICT_ISSUED';
       case WebSocketEventType.lenderDecision:
         return 'LENDER_DECISION';
+      case WebSocketEventType.caseRescored:
+        return 'CASE_RESCORED';
+      case WebSocketEventType.policyActivated:
+        return 'POLICY_ACTIVATED';
+      case WebSocketEventType.webhookRegistered:
+        return 'WEBHOOK_REGISTERED';
+      case WebSocketEventType.trustTokenRevoked:
+        return 'TRUST_TOKEN_REVOKED';
       case WebSocketEventType.unknown:
         return 'UNKNOWN';
     }
@@ -330,6 +350,149 @@ class ScoreSignal {
       };
 }
 
+class CircularTransfer {
+  final String counterparty;
+  final String creditDate;
+  final String debitDate;
+  final double creditAmount;
+  final double debitAmount;
+  final int gapDays;
+  final String note;
+
+  CircularTransfer({
+    required this.counterparty,
+    required this.creditDate,
+    required this.debitDate,
+    required this.creditAmount,
+    required this.debitAmount,
+    required this.gapDays,
+    required this.note,
+  });
+
+  factory CircularTransfer.fromJson(Map<String, dynamic> json) {
+    return CircularTransfer(
+      counterparty: json['counterparty'] as String? ?? '',
+      creditDate: json['credit_date'] as String? ?? '',
+      debitDate: json['debit_date'] as String? ?? '',
+      creditAmount: (json['credit_amount'] as num?)?.toDouble() ?? 0.0,
+      debitAmount: (json['debit_amount'] as num?)?.toDouble() ?? 0.0,
+      gapDays: (json['gap_days'] as num?)?.toInt() ?? 0,
+      note: json['note'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'counterparty': counterparty,
+        'credit_date': creditDate,
+        'debit_date': debitDate,
+        'credit_amount': creditAmount,
+        'debit_amount': debitAmount,
+        'gap_days': gapDays,
+        'note': note,
+      };
+}
+
+class CashflowAnalysis {
+  final List<CircularTransfer> circularTransfers;
+  final bool windowDressingDetected;
+  final bool salaryReversalDetected;
+  final double totalInflow;
+  final double totalOutflow;
+  final double roundTripVolume;
+  final double roundTripRatio;
+  final double cashflowRiskScore;
+  final String verdict;
+  final List<String> reasons;
+
+  CashflowAnalysis({
+    required this.circularTransfers,
+    required this.windowDressingDetected,
+    required this.salaryReversalDetected,
+    required this.totalInflow,
+    required this.totalOutflow,
+    required this.roundTripVolume,
+    required this.roundTripRatio,
+    required this.cashflowRiskScore,
+    required this.verdict,
+    required this.reasons,
+  });
+
+  factory CashflowAnalysis.fromJson(Map<String, dynamic> json) {
+    return CashflowAnalysis(
+      circularTransfers: (json['circular_transfers'] as List<dynamic>?)
+              ?.map((e) => CircularTransfer.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      windowDressingDetected:
+          json['window_dressing_detected'] as bool? ?? false,
+      salaryReversalDetected:
+          json['salary_reversal_detected'] as bool? ?? false,
+      totalInflow: (json['total_inflow'] as num?)?.toDouble() ?? 0.0,
+      totalOutflow: (json['total_outflow'] as num?)?.toDouble() ?? 0.0,
+      roundTripVolume:
+          (json['round_trip_volume'] as num?)?.toDouble() ?? 0.0,
+      roundTripRatio:
+          (json['round_trip_ratio'] as num?)?.toDouble() ?? 0.0,
+      cashflowRiskScore:
+          (json['cashflow_risk_score'] as num?)?.toDouble() ?? 0.0,
+      verdict: json['verdict'] as String? ?? 'CLEAN',
+      reasons: (json['reasons'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'circular_transfers': circularTransfers.map((e) => e.toJson()).toList(),
+        'window_dressing_detected': windowDressingDetected,
+        'salary_reversal_detected': salaryReversalDetected,
+        'total_inflow': totalInflow,
+        'total_outflow': totalOutflow,
+        'round_trip_volume': roundTripVolume,
+        'round_trip_ratio': roundTripRatio,
+        'cashflow_risk_score': cashflowRiskScore,
+        'verdict': verdict,
+        'reasons': reasons,
+      };
+}
+
+class CrossDocConsistency {
+  final double matchScore;
+  final String status;
+  final List<String> comparedSources;
+  final List<String> reasons;
+
+  CrossDocConsistency({
+    required this.matchScore,
+    required this.status,
+    required this.comparedSources,
+    required this.reasons,
+  });
+
+  factory CrossDocConsistency.fromJson(Map<String, dynamic> json) {
+    return CrossDocConsistency(
+      matchScore: (json['match_score'] as num?)?.toDouble() ?? 0.0,
+      status: json['status'] as String? ?? 'INSUFFICIENT_DATA',
+      comparedSources: (json['compared_sources'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+      reasons: (json['reasons'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          [],
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'match_score': matchScore,
+        'status': status,
+        'compared_sources': comparedSources,
+        'reasons': reasons,
+      };
+}
+
 class ForensicPdfReport {
   final String caseId;
   final String fileName;
@@ -349,6 +512,9 @@ class ForensicPdfReport {
   final bool? whiteoutDetected;
   final bool? repeatSubmission;
   final List<String>? matchedCaseIds;
+  final String? accountHolderName;
+  final CashflowAnalysis? cashflowAnalysis;
+  final CrossDocConsistency? crossDocConsistency;
 
   ForensicPdfReport({
     required this.caseId,
@@ -369,6 +535,9 @@ class ForensicPdfReport {
     this.whiteoutDetected,
     this.repeatSubmission,
     this.matchedCaseIds,
+    this.accountHolderName,
+    this.cashflowAnalysis,
+    this.crossDocConsistency,
   });
 
   factory ForensicPdfReport.fromJson(Map<String, dynamic> json) {
@@ -404,6 +573,15 @@ class ForensicPdfReport {
       matchedCaseIds: (json['matched_case_ids'] as List<dynamic>?)
           ?.map((e) => e.toString())
           .toList(),
+      accountHolderName: json['account_holder_name'] as String?,
+      cashflowAnalysis: json['cashflow_analysis'] != null
+          ? CashflowAnalysis.fromJson(
+              json['cashflow_analysis'] as Map<String, dynamic>)
+          : null,
+      crossDocConsistency: json['cross_doc_consistency'] != null
+          ? CrossDocConsistency.fromJson(
+              json['cross_doc_consistency'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -427,6 +605,11 @@ class ForensicPdfReport {
         if (whiteoutDetected != null) 'whiteout_detected': whiteoutDetected,
         if (repeatSubmission != null) 'repeat_submission': repeatSubmission,
         if (matchedCaseIds != null) 'matched_case_ids': matchedCaseIds,
+        if (accountHolderName != null) 'account_holder_name': accountHolderName,
+        if (cashflowAnalysis != null)
+          'cashflow_analysis': cashflowAnalysis!.toJson(),
+        if (crossDocConsistency != null)
+          'cross_doc_consistency': crossDocConsistency!.toJson(),
       };
 }
 
@@ -772,6 +955,11 @@ class TrustTokenPayload {
   final double compositeScore;
   final TrustTokenChecks checks;
   final TrustTokenHashes dataHashes;
+  final List<ScoreSignal> scoreBreakdown;
+  final String keyId;
+  final String tokenId;
+  final String policyId;
+  final String? policyName;
 
   TrustTokenPayload({
     required this.issuer,
@@ -782,6 +970,11 @@ class TrustTokenPayload {
     required this.compositeScore,
     required this.checks,
     required this.dataHashes,
+    this.scoreBreakdown = const [],
+    this.keyId = 'proofrail-ed25519-v1',
+    this.tokenId = '',
+    this.policyId = 'balanced_standard',
+    this.policyName,
   });
 
   factory TrustTokenPayload.fromJson(Map<String, dynamic> json) {
@@ -797,6 +990,14 @@ class TrustTokenPayload {
           json['checks'] as Map<String, dynamic>? ?? {}),
       dataHashes: TrustTokenHashes.fromJson(
           json['data_hashes'] as Map<String, dynamic>? ?? {}),
+      scoreBreakdown: (json['score_breakdown'] as List<dynamic>?)
+              ?.map((e) => ScoreSignal.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      keyId: json['key_id'] as String? ?? 'proofrail-ed25519-v1',
+      tokenId: json['token_id'] as String? ?? '',
+      policyId: json['policy_id'] as String? ?? 'balanced_standard',
+      policyName: json['policy_name'] as String?,
     );
   }
 
@@ -809,6 +1010,11 @@ class TrustTokenPayload {
         'composite_score': compositeScore,
         'checks': checks.toJson(),
         'data_hashes': dataHashes.toJson(),
+        'score_breakdown': scoreBreakdown.map((e) => e.toJson()).toList(),
+        'key_id': keyId,
+        'token_id': tokenId,
+        'policy_id': policyId,
+        if (policyName != null) 'policy_name': policyName,
       };
 }
 
@@ -817,22 +1023,29 @@ class TrustToken {
   final TrustTokenPayload payload;
   final String signature;
   final String publicKey;
+  final String tokenId;
+  final String keyId;
 
   TrustToken({
     required this.header,
     required this.payload,
     required this.signature,
     required this.publicKey,
+    this.tokenId = '',
+    this.keyId = 'proofrail-ed25519-v1',
   });
 
   factory TrustToken.fromJson(Map<String, dynamic> json) {
+    final payload = TrustTokenPayload.fromJson(
+        json['payload'] as Map<String, dynamic>? ?? {});
     return TrustToken(
       header: TrustTokenHeader.fromJson(
           json['header'] as Map<String, dynamic>? ?? {}),
-      payload: TrustTokenPayload.fromJson(
-          json['payload'] as Map<String, dynamic>? ?? {}),
+      payload: payload,
       signature: json['signature'] as String? ?? '',
       publicKey: json['public_key'] as String? ?? '',
+      tokenId: json['token_id'] as String? ?? payload.tokenId,
+      keyId: json['key_id'] as String? ?? payload.keyId,
     );
   }
 
@@ -841,6 +1054,8 @@ class TrustToken {
         'payload': payload.toJson(),
         'signature': signature,
         'public_key': publicKey,
+        'token_id': tokenId,
+        'key_id': keyId,
       };
 
   String toFormattedJson() {
@@ -867,6 +1082,9 @@ class Case {
   final IdMaskingReport? idReport;
   final TrustToken? trustToken;
   final List<ScoreSignal> scoreBreakdown;
+  final String policyId;
+  final String? policyName;
+  final CrossDocConsistency? crossDocConsistency;
 
   Case({
     required this.id,
@@ -886,6 +1104,9 @@ class Case {
     this.idReport,
     this.trustToken,
     this.scoreBreakdown = const [],
+    this.policyId = 'balanced_standard',
+    this.policyName,
+    this.crossDocConsistency,
   });
 
   factory Case.fromJson(Map<String, dynamic> json) {
@@ -922,6 +1143,12 @@ class Case {
               ?.map((e) => ScoreSignal.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
+      policyId: json['policy_id'] as String? ?? 'balanced_standard',
+      policyName: json['policy_name'] as String?,
+      crossDocConsistency: json['cross_doc_consistency'] != null
+          ? CrossDocConsistency.fromJson(
+              json['cross_doc_consistency'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -946,6 +1173,10 @@ class Case {
         if (trustToken != null) 'trust_token': trustToken!.toJson(),
         if (scoreBreakdown.isNotEmpty)
           'score_breakdown': scoreBreakdown.map((e) => e.toJson()).toList(),
+        'policy_id': policyId,
+        if (policyName != null) 'policy_name': policyName,
+        if (crossDocConsistency != null)
+          'cross_doc_consistency': crossDocConsistency!.toJson(),
       };
 
   Case copyWith({
@@ -966,6 +1197,9 @@ class Case {
     IdMaskingReport? idReport,
     TrustToken? trustToken,
     List<ScoreSignal>? scoreBreakdown,
+    String? policyId,
+    String? policyName,
+    CrossDocConsistency? crossDocConsistency,
   }) {
     return Case(
       id: id ?? this.id,
@@ -985,6 +1219,9 @@ class Case {
       idReport: idReport ?? this.idReport,
       trustToken: trustToken ?? this.trustToken,
       scoreBreakdown: scoreBreakdown ?? this.scoreBreakdown,
+      policyId: policyId ?? this.policyId,
+      policyName: policyName ?? this.policyName,
+      crossDocConsistency: crossDocConsistency ?? this.crossDocConsistency,
     );
   }
 }
@@ -996,6 +1233,12 @@ class VerifyTrustTokenResponse {
   final RiskVerdict verdict;
   final String signedAt;
   final String verificationNotes;
+  final String? keyId;
+  final String? tokenId;
+  final String? policyId;
+  final bool revoked;
+  final String? revocationReason;
+  final String? revokedAt;
 
   VerifyTrustTokenResponse({
     required this.isValid,
@@ -1004,6 +1247,12 @@ class VerifyTrustTokenResponse {
     required this.verdict,
     required this.signedAt,
     required this.verificationNotes,
+    this.keyId,
+    this.tokenId,
+    this.policyId,
+    this.revoked = false,
+    this.revocationReason,
+    this.revokedAt,
   });
 
   factory VerifyTrustTokenResponse.fromJson(Map<String, dynamic> json) {
@@ -1015,8 +1264,29 @@ class VerifyTrustTokenResponse {
           RiskVerdict.allow,
       signedAt: json['signed_at'] as String? ?? '',
       verificationNotes: json['verification_notes'] as String? ?? '',
+      keyId: json['key_id'] as String?,
+      tokenId: json['token_id'] as String?,
+      policyId: json['policy_id'] as String?,
+      revoked: json['revoked'] as bool? ?? false,
+      revocationReason: json['revocation_reason'] as String?,
+      revokedAt: json['revoked_at'] as String?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'valid': isValid,
+        'issuer': issuer,
+        'case_id': caseId,
+        'verdict': verdict.toApiString(),
+        'signed_at': signedAt,
+        'verification_notes': verificationNotes,
+        if (keyId != null) 'key_id': keyId,
+        if (tokenId != null) 'token_id': tokenId,
+        if (policyId != null) 'policy_id': policyId,
+        'revoked': revoked,
+        if (revocationReason != null) 'revocation_reason': revocationReason,
+        if (revokedAt != null) 'revoked_at': revokedAt,
+      };
 }
 
 class WebSocketMessage {

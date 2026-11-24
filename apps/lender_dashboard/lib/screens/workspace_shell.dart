@@ -5,6 +5,7 @@ import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
 import 'analytics_screen.dart';
 import 'dashboard_screen.dart';
+import 'governance_screen.dart';
 import 'settings_screen.dart';
 import 'trust_verifier_screen.dart';
 
@@ -165,6 +166,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     ),
                     _buildNavItem(
                       index: 3,
+                      label: 'Governance',
+                      icon: Icons.gavel_outlined,
+                      selectedIcon: Icons.gavel,
+                      isCompact: isCompact,
+                    ),
+                    _buildNavItem(
+                      index: 4,
                       label: 'Settings',
                       icon: Icons.tune_outlined,
                       selectedIcon: Icons.tune,
@@ -275,6 +283,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     DashboardScreen(gatewayClient: _client),
                     AnalyticsScreen(gatewayClient: _client),
                     TrustVerifierScreen(gatewayClient: _client),
+                    GovernanceScreen(gatewayClient: _client),
                     SettingsScreen(gatewayClient: _client),
                   ],
                 ),

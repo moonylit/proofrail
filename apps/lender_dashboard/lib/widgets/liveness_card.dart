@@ -209,6 +209,65 @@ class LivenessCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (report!.moireScore != null) ...[
+                        Expanded(
+                          child: _metricBox(
+                            'SCREEN MOIRÉ',
+                            '${(report!.moireScore! * 100).toStringAsFixed(1)}%',
+                            isPositive: (report!.moireScore ?? 0) < 0.35,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (report!.motionDetected != null) ...[
+                        Expanded(
+                          child: _metricBox(
+                            'MICRO-MOTION',
+                            report!.motionDetected == true ? 'DETECTED' : 'STATIC/ABSENT',
+                            isPositive: report!.motionDetected == true,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (report!.antiSpoofNotes != null &&
+                      report!.antiSpoofNotes!.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'ANTI-SPOOF NOTES',
+                      style: AppTypography.mono(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: report!.antiSpoofNotes!.map((note) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.canvas,
+                            borderRadius: BorderRadius.circular(3),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Text(
+                            note,
+                            style: AppTypography.mono(
+                              fontSize: 9,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ],
                 ] else ...[
                   Text(
                     'Borrower Android client will flash screen colors at 250ms intervals while recording subtle facial dermis reflection.',
