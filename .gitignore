@@ -1,0 +1,96 @@
+# ProofRail Monorepo .gitignore
+# Polyglot: Python, Rust, Dart/Flutter, Kotlin/Android, SQLite, OS & Build Artifacts
+
+# OS Metadata & Temp Files
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*~
+*.bak
+
+# Environment & Secret Configurations
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+
+# Database & Storage
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+storage/uploads/
+storage/reports/
+storage/annotated/
+
+# Python (Services/Forensics)
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Rust (Services/Gateway)
+services/gateway/target/
+**/target/
+**/*.rs.bk
+
+# Dart & Flutter (Apps/Lender Dashboard)
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+apps/lender_dashboard/build/
+**/build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Kotlin & Android (Apps/Borrower Android)
+.gradle/
+**/build/
+apps/borrower_android/app/build/
+*.iml
+.idea/
+local.properties
+.externalNativeBuild/
+.cxx/
+captures/
+*.apk
+*.aab
+
+# Editor & Tooling Overrides
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.sublime-project
+*.sublime-workspace
