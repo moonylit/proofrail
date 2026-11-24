@@ -65,6 +65,7 @@ services/gateway/target/
 **/*.rs.bk
 
 # Dart & Flutter (Apps/Lender Dashboard)
+!apps/lender_dashboard/lib/
 .dart_tool/
 .packages
 .pub-cache/
