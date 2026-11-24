@@ -73,7 +73,7 @@ Zero handwritten HTML, CSS, or JavaScript is used in this repository. Each langu
 ## 4. Live Demo Script (Phone + Laptop)
 
 ### Step 1: Lender Creates Case
-1. Lender launches Flutter Dashboard on the laptop.
+1. Lender launches Flutter Dashboard on the laptop (`.\scripts\dev.ps1 -Dashboard`).
 2. Clicks **New Application Case** (e.g. Borrower: *Aditya Verma*, Amount: *₹250,000*).
 3. The dashboard displays an active QR code containing `{ "gateway_url": "http://192.168.1.X:4000", "case_id": "...", "flash_challenge": ["#00FF00", "#0066FF", "#FF00AA"] }`.
 
@@ -90,29 +90,60 @@ Zero handwritten HTML, CSS, or JavaScript is used in this repository. Each langu
 1. The Rust Gateway dispatches jobs to the Python Forensics Worker.
 2. The Flutter Dashboard updates instantly via WebSockets:
    - **Clean PDF**: Math audit checks out, no font outliers, status turns emerald `ALLOW`.
-   - **Tampered PDF**: Discrepancy flagged (e.g. `₹95,000.00` edited in Helvetica-Bold instead of original font; running balance mismatch `₹110,200.50` vs `₹190,200.50`), status turns crimson `BLOCK` with red-boxed PDF page previews.
+   - **Tampered PDF**: Discrepancy flagged (e.g. `₹142,000.00` edited in Courier-Bold instead of original font; running balance mismatch `₹54,750.50` vs calculated `₹154,750.50`), status turns crimson `BLOCK` with red-boxed PDF page previews.
 3. An **Ed25519 Trust Attestation Token** is cryptographically signed and verified in real time.
 
 ---
 
-## 5. Development Roadmap
+## 5. Developer Orchestrator & E2E Verification
+
+ProofRail includes a unified Windows PowerShell launcher `scripts/dev.ps1` and an end-to-end integration test suite `scripts/e2e_verify.py`.
+
+### Common Commands
+
+| Command | Description |
+| :--- | :--- |
+| `.\scripts\dev.ps1` | Start Python Forensics (:8000) and Rust Gateway (:4000) background services. |
+| `.\scripts\dev.ps1 -Dashboard` | Start microservices and launch Flutter Lender Dashboard. |
+| `.\scripts\dev.ps1 -Action status` | Inspect health checks and listening ports for all services. |
+| `.\scripts\dev.ps1 -Action test` | Run unit tests across all 4 authored languages (Python, Rust, Flutter, Kotlin). |
+| `.\scripts\dev.ps1 -Action verify` | Run the complete 69-point E2E verification suite. |
+| `.\scripts\dev.ps1 -Action stop` | Gracefully terminate all running background services. |
+
+### End-to-End Test Suite (`scripts/e2e_verify.py`)
+
+Run independently using Python:
+```powershell
+.\services\forensics\.venv\Scripts\python.exe scripts\e2e_verify.py
+```
+This script exercises:
+- Microservice health checks on ports 8000 and 4000
+- Pristine borrower workflow (clean PDF, DPDP-redacted ID, active reflection liveness)
+- Real-time WebSocket event feeds (`PDF_ANALYZED`, `ID_MASKED_UPLOADED`, `LIVENESS_ANALYZED`, `VERDICT_ISSUED`, `LENDER_DECISION`)
+- Ed25519 cryptographic token signing and tamper-resistance verification
+- Forgery detection flow (font outlier detection, row-by-row balance audit discrepancy)
+- Biometric anti-spoofing and replay attack resistance
+
+---
+
+## 6. Development Roadmap
 
 - [x] **Phase 1: Repository Foundation & Canonical Contracts** (`feat/repo-layout-and-contracts`)
   - Polyglot monorepo layout, strict `.gitignore`, architecture documentation, and canonical `docs/api-contract.json`.
-- [ ] **Phase 2: Python Forensics Compute Worker** (`feat/python-forensics-worker`)
+- [x] **Phase 2: Python Forensics Compute Worker** (`feat/python-forensics-worker`)
   - PDF X-Ray engine, font outlier detector, balance trap math auditor, OpenCV liveness engine, and sample generation.
-- [ ] **Phase 3: Rust Axum Gateway & Ed25519 Engine** (`feat/rust-axum-gateway-and-ed25519`)
+- [x] **Phase 3: Rust Axum Gateway & Ed25519 Engine** (`feat/rust-axum-gateway-and-ed25519`)
   - SQLite schema, Tokio async routes, WebSocket live hub, Ed25519 keypair signing & public verification.
-- [ ] **Phase 4: Flutter Lender Command Dashboard** (`feat/flutter-lender-dashboard`)
+- [x] **Phase 4: Flutter Lender Command Dashboard** (`feat/flutter-lender-dashboard`)
   - Minimalist Stripe/Linear styling, PDF X-Ray inspector, balance audit table, live WS updates.
-- [ ] **Phase 5: Kotlin Android Borrower App** (`feat/kotlin-borrower-android-app`)
+- [x] **Phase 5: Kotlin Android Borrower App** (`feat/kotlin-borrower-android-app`)
   - Jetpack Compose, CameraX color-flash runner, ML Kit on-device DPDP privacy masker.
-- [ ] **Phase 6: Multi-Process Orchestrator & E2E Verification** (`feat/dev-runner-and-e2e-verification`)
+- [x] **Phase 6: Multi-Process Orchestrator & E2E Verification** (`feat/dev-runner-and-e2e-verification`)
   - Unified PowerShell launcher `scripts/dev.ps1`, end-to-end integration tests, and presentation-ready demo verification.
 
 ---
 
-## 6. Security & Privacy Guarantees
+## 7. Security & Privacy Guarantees
 
 - **Zero Unredacted PII In Transit**: Identification cards undergo edge-based semantic redaction on-device before hitting the network.
 - **Stateless Forensics**: The Python compute worker is ephemeral and operates in-memory or on scoped temp files.
