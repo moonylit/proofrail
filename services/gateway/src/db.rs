@@ -8,6 +8,8 @@ use crate::models::{
     IdMaskingReport, LenderDecision, LivenessReport, QrPayload, RevocationRecord,
     RiskVerdict, TrustToken,
 };
+use crate::policy::{PolicyRules, UnderwritingPolicy};
+use crate::webhooks::{WebhookDelivery, WebhookEndpoint};
 
 pub async fn init_db<P: AsRef<Path>>(db_path: P) -> Result<SqlitePool, Box<dyn std::error::Error + Send + Sync>> {
     let path = db_path.as_ref();
@@ -34,6 +36,14 @@ pub async fn init_db<P: AsRef<Path>>(db_path: P) -> Result<SqlitePool, Box<dyn s
 
     let migration_sql_2 = include_str!("../migrations/002_ledger_and_revocation.sql");
     for query in migration_sql_2.split(';') {
+        let q = query.trim();
+        if !q.is_empty() {
+            sqlx::query(q).execute(&pool).await?;
+        }
+    }
+
+    let migration_sql_3 = include_str!("../migrations/003_policies_and_webhooks.sql");
+    for query in migration_sql_3.split(';') {
         let q = query.trim();
         if !q.is_empty() {
             sqlx::query(q).execute(&pool).await?;
@@ -248,6 +258,8 @@ async fn build_full_case(
         liveness_report,
         id_report,
         trust_token: trust_token.clone(),
+        policy_id: trust_token.as_ref().and_then(|t| t.payload.policy_id.clone()),
+        policy_name: trust_token.as_ref().and_then(|t| t.payload.policy_id.clone()),
         score_breakdown: trust_token.as_ref().map(|t| t.payload.score_breakdown.clone()).unwrap_or_default(),
     })
 }
@@ -604,4 +616,306 @@ pub async fn list_revocations(
         revoked_at: r.get("revoked_at"),
         revoked_by: r.get("revoked_by"),
     }).collect())
+}
+
+pub async fn get_active_policy(
+    pool: &SqlitePool,
+) -> Result<UnderwritingPolicy, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT policy_id, name, description, is_active, rules_json, updated_at FROM underwriting_policies WHERE is_active = 1 LIMIT 1"
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some(r) => {
+            let rules_json: String = r.get("rules_json");
+            let rules: PolicyRules = serde_json::from_str(&rules_json)?;
+            Ok(UnderwritingPolicy {
+                policy_id: r.get("policy_id"),
+                name: r.get("name"),
+                description: r.get("description"),
+                is_active: r.get::<i64, _>("is_active") != 0,
+                rules,
+                updated_at: r.get("updated_at"),
+            })
+        }
+        None => {
+            Ok(UnderwritingPolicy {
+                policy_id: "balanced_standard".to_string(),
+                name: "Balanced Standard".to_string(),
+                description: "Default fallback policy".to_string(),
+                is_active: true,
+                rules: PolicyRules::balanced_standard(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            })
+        }
+    }
+}
+
+pub async fn get_policy(
+    pool: &SqlitePool,
+    policy_id: &str,
+) -> Result<Option<UnderwritingPolicy>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT policy_id, name, description, is_active, rules_json, updated_at FROM underwriting_policies WHERE policy_id = ?"
+    )
+    .bind(policy_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some(r) => {
+            let rules_json: String = r.get("rules_json");
+            let rules: PolicyRules = serde_json::from_str(&rules_json)?;
+            Ok(Some(UnderwritingPolicy {
+                policy_id: r.get("policy_id"),
+                name: r.get("name"),
+                description: r.get("description"),
+                is_active: r.get::<i64, _>("is_active") != 0,
+                rules,
+                updated_at: r.get("updated_at"),
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+pub async fn list_policies(
+    pool: &SqlitePool,
+) -> Result<Vec<UnderwritingPolicy>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        "SELECT policy_id, name, description, is_active, rules_json, updated_at FROM underwriting_policies ORDER BY is_active DESC, policy_id ASC"
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut policies = Vec::with_capacity(rows.len());
+    for r in rows {
+        let rules_json: String = r.get("rules_json");
+        let rules: PolicyRules = serde_json::from_str(&rules_json)?;
+        policies.push(UnderwritingPolicy {
+            policy_id: r.get("policy_id"),
+            name: r.get("name"),
+            description: r.get("description"),
+            is_active: r.get::<i64, _>("is_active") != 0,
+            rules,
+            updated_at: r.get("updated_at"),
+        });
+    }
+
+    Ok(policies)
+}
+
+pub async fn save_policy(
+    pool: &SqlitePool,
+    policy: &UnderwritingPolicy,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let rules_json = serde_json::to_string(&policy.rules)?;
+    let now = chrono::Utc::now().to_rfc3339();
+
+    sqlx::query(
+        r#"
+        INSERT INTO underwriting_policies (policy_id, name, description, is_active, rules_json, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(policy_id) DO UPDATE SET
+            name = excluded.name,
+            description = excluded.description,
+            rules_json = excluded.rules_json,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(&policy.policy_id)
+    .bind(&policy.name)
+    .bind(&policy.description)
+    .bind(if policy.is_active { 1i64 } else { 0i64 })
+    .bind(&rules_json)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn activate_policy(
+    pool: &SqlitePool,
+    policy_id: &str,
+) -> Result<UnderwritingPolicy, Box<dyn std::error::Error + Send + Sync>> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query(
+        "SELECT policy_id, name, description, rules_json FROM underwriting_policies WHERE policy_id = ?"
+    )
+    .bind(policy_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (name, description, rules_json) = match row {
+        Some(r) => (
+            r.get::<String, _>("name"),
+            r.get::<String, _>("description"),
+            r.get::<String, _>("rules_json"),
+        ),
+        None => return Err(format!("Policy with ID '{}' not found", policy_id).into()),
+    };
+
+    let rules: PolicyRules = serde_json::from_str(&rules_json)?;
+
+    // Deactivate all policies
+    sqlx::query("UPDATE underwriting_policies SET is_active = 0, updated_at = ?")
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+
+    // Activate selected policy
+    sqlx::query("UPDATE underwriting_policies SET is_active = 1, updated_at = ? WHERE policy_id = ?")
+        .bind(&now)
+        .bind(policy_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(UnderwritingPolicy {
+        policy_id: policy_id.to_string(),
+        name,
+        description,
+        is_active: true,
+        rules,
+        updated_at: now,
+    })
+}
+
+pub async fn create_webhook(
+    pool: &SqlitePool,
+    webhook: &WebhookEndpoint,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let events_json = serde_json::to_string(&webhook.events)?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO webhook_endpoints (webhook_id, url, secret, events_json, active, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(&webhook.webhook_id)
+    .bind(&webhook.url)
+    .bind(&webhook.secret)
+    .bind(&events_json)
+    .bind(if webhook.active { 1i64 } else { 0i64 })
+    .bind(&webhook.created_at)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn get_webhook(
+    pool: &SqlitePool,
+    webhook_id: &str,
+) -> Result<Option<WebhookEndpoint>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT webhook_id, url, secret, events_json, active, created_at FROM webhook_endpoints WHERE webhook_id = ?"
+    )
+    .bind(webhook_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some(r) => {
+            let events_json: String = r.get("events_json");
+            let events: Vec<String> = serde_json::from_str(&events_json).unwrap_or_default();
+            Ok(Some(WebhookEndpoint {
+                webhook_id: r.get("webhook_id"),
+                url: r.get("url"),
+                secret: r.get("secret"),
+                events,
+                active: r.get::<i64, _>("active") != 0,
+                created_at: r.get("created_at"),
+            }))
+        }
+        None => Ok(None),
+    }
+}
+
+pub async fn list_webhooks(
+    pool: &SqlitePool,
+) -> Result<Vec<WebhookEndpoint>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        "SELECT webhook_id, url, secret, events_json, active, created_at FROM webhook_endpoints ORDER BY created_at DESC"
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut list = Vec::with_capacity(rows.len());
+    for r in rows {
+        let events_json: String = r.get("events_json");
+        let events: Vec<String> = serde_json::from_str(&events_json).unwrap_or_default();
+        list.push(WebhookEndpoint {
+            webhook_id: r.get("webhook_id"),
+            url: r.get("url"),
+            secret: r.get("secret"),
+            events,
+            active: r.get::<i64, _>("active") != 0,
+            created_at: r.get("created_at"),
+        });
+    }
+
+    Ok(list)
+}
+
+pub async fn delete_webhook(
+    pool: &SqlitePool,
+    webhook_id: &str,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let res = sqlx::query("DELETE FROM webhook_endpoints WHERE webhook_id = ?")
+        .bind(webhook_id)
+        .execute(pool)
+        .await?;
+
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn list_deliveries(
+    pool: &SqlitePool,
+    webhook_id: Option<&str>,
+    limit: i64,
+) -> Result<Vec<WebhookDelivery>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = if let Some(wid) = webhook_id {
+        sqlx::query(
+            "SELECT delivery_id, webhook_id, event_type, case_id, payload_json, signature, status, http_status, attempts, error_message, created_at FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?"
+        )
+        .bind(wid)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT delivery_id, webhook_id, event_type, case_id, payload_json, signature, status, http_status, attempts, error_message, created_at FROM webhook_deliveries ORDER BY created_at DESC LIMIT ?"
+        )
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    };
+
+    let mut list = Vec::with_capacity(rows.len());
+    for r in rows {
+        let http_status: Option<i64> = r.get("http_status");
+        list.push(WebhookDelivery {
+            delivery_id: r.get("delivery_id"),
+            webhook_id: r.get("webhook_id"),
+            event_type: r.get("event_type"),
+            case_id: r.get("case_id"),
+            payload_json: r.get("payload_json"),
+            signature: r.get("signature"),
+            status: r.get("status"),
+            http_status: http_status.map(|s| s as u16),
+            attempts: r.get::<i64, _>("attempts") as i32,
+            error_message: r.get("error_message"),
+            created_at: r.get("created_at"),
+        });
+    }
+
+    Ok(list)
 }

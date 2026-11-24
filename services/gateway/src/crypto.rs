@@ -187,6 +187,8 @@ mod tests {
         TrustTokenPayload {
             token_id: None,
             key_id: None,
+            policy_id: Some("balanced_standard".to_string()),
+            policy_name: Some("Balanced Standard".to_string()),
             issuer: "ProofRail-Gateway-v1".to_string(),
             case_id: "d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0".to_string(),
             borrower_id: "BOR-123".to_string(),

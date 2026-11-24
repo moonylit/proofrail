@@ -11,6 +11,7 @@ use crate::{
     db,
     models::*,
     routes::lender::AppState,
+    webhooks,
 };
 
 /// RFC 8037 JWKS endpoint serving active Ed25519 verification public keys
@@ -63,6 +64,7 @@ pub async fn verify_trust_token(
     Ok(Json(VerifyTrustTokenResponse {
         is_valid,
         valid: is_valid,
+        policy_id: token.payload.policy_id.clone(),
         issuer: token.payload.issuer.clone(),
         case_id: token.payload.case_id.clone(),
         verdict: token.payload.verdict,
@@ -152,6 +154,15 @@ pub async fn revoke_trust_token(
         WebSocketEventType::TrustTokenRevoked,
         &case_id,
         event_payload.clone(),
+    );
+
+    // Dispatch webhook event
+    webhooks::dispatch_event(
+        state.db.clone(),
+        state.http_client.clone(),
+        "TRUST_TOKEN_REVOKED".to_string(),
+        Some(case_id.clone()),
+        event_payload,
     );
 
     Ok(Json(RevokeTokenResponse {

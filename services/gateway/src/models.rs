@@ -46,6 +46,9 @@ pub enum WebSocketEventType {
     LenderDecision,
     TrustTokenRevoked,
     LedgerAppended,
+    CaseRescored,
+    PolicyActivated,
+    WebhookRegistered,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +305,12 @@ pub struct TrustTokenPayload {
     pub verdict: RiskVerdict,
     pub composite_score: f64,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_name: Option<String>,
+    #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub score_breakdown: Vec<ScoreSignal>,
     pub checks: TrustTokenChecks,
@@ -343,6 +352,12 @@ pub struct Case {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cross_doc_consistency: Option<CrossDocConsistency>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_name: Option<String>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub score_breakdown: Vec<ScoreSignal>,
@@ -388,6 +403,9 @@ pub struct VerifyTrustTokenRequest {
 pub struct VerifyTrustTokenResponse {
     pub is_valid: bool,
     pub valid: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_id: Option<String>,
     pub issuer: String,
     pub case_id: String,
     pub verdict: RiskVerdict,

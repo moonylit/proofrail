@@ -8,6 +8,8 @@ and WebSocket real-time event broadcasting.
 
 import argparse
 import copy
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -16,6 +18,7 @@ import sys
 import threading
 import time
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -95,6 +98,33 @@ def create_frames_zip(frame_bytes_list: List[bytes]) -> bytes:
         for i, data in enumerate(frame_bytes_list):
             z.writestr(f"frame_{i:03d}.png", data)
     return buf.getvalue()
+
+
+class EphemeralWebhookHandler(BaseHTTPRequestHandler):
+    """Ephemeral HTTP handler to receive and verify ProofRail signed webhooks."""
+
+    events: List[Dict[str, Any]] = []
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length).decode("utf-8")
+        headers_lower = {k.lower(): v for k, v in self.headers.items()}
+        EphemeralWebhookHandler.events.append({
+            "path": self.path,
+            "headers": headers_lower,
+            "body": body,
+            "event_type": headers_lower.get("x-proofrail-event", ""),
+            "delivery_id": headers_lower.get("x-proofrail-delivery", ""),
+            "timestamp": headers_lower.get("x-proofrail-timestamp", ""),
+            "signature": headers_lower.get("x-proofrail-signature", ""),
+        })
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+
+    def log_message(self, format, *args):
+        pass  # Suppress default noisy console logs
 
 
 class WebSocketRecorder:
@@ -727,6 +757,228 @@ class E2EVerifier:
         self.assert_true(res_chain_post.json().get("valid") is True, "Audit chain remains cryptographically sound after revocation: TRUE")
 
     # =========================================================================
+    # Phase I: Configurable Policy Engine & Signed Webhooks
+    # =========================================================================
+    def test_policy_engine_and_signed_webhooks(self):
+        log_header("Stage 9: Configurable Underwriting Policy Engine & HMAC-SHA256 Signed Webhooks")
+
+        # 1. Ephemeral Webhook Server Setup
+        log_substep("9.1", "Launch local HTTP server to receive signed webhooks")
+        EphemeralWebhookHandler.events = []
+        server = HTTPServer(("127.0.0.1", 0), EphemeralWebhookHandler)
+        server_port = server.server_address[1]
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        webhook_target_url = f"http://127.0.0.1:{server_port}/webhook/proofrail"
+        log_info(f"Ephemeral webhook receiver listening at {webhook_target_url}")
+
+        # 2. Register Webhook with secret
+        log_substep("9.2", "Register signed webhook endpoint with custom secret")
+        wh_secret = "whsec_e2e_integration_secret_test_key_12345"
+        res_create_wh = self.client.post(
+            f"{self.gateway_url}/api/v1/webhooks",
+            json={
+                "url": webhook_target_url,
+                "secret": wh_secret,
+                "events": ["*"],
+            },
+        )
+        self.assert_true(res_create_wh.status_code == 201, "POST /api/v1/webhooks HTTP 201 Created")
+        wh_data = res_create_wh.json()
+        webhook_id = wh_data.get("webhook_id")
+        self.assert_true(webhook_id is not None and webhook_id.startswith("whk_"), f"Webhook ID returned: {webhook_id}")
+        self.assert_true(wh_data.get("secret") == wh_secret, "Plaintext secret returned upon registration")
+
+        # Verify masked secret in listing
+        res_list_wh = self.client.get(f"{self.gateway_url}/api/v1/webhooks")
+        self.assert_true(res_list_wh.status_code == 200, "GET /api/v1/webhooks HTTP 200")
+        list_wh_data = res_list_wh.json()
+        matched_wh = next((w for w in list_wh_data.get("webhooks", []) if w.get("webhook_id") == webhook_id), None)
+        self.assert_true(matched_wh is not None, "Registered webhook present in listing")
+        self.assert_true(matched_wh.get("secret_preview", "").startswith("whsec_****"), f"Secret is masked: {matched_wh.get('secret_preview')}")
+
+        # 3. Synchronous Webhook Ping & Cryptographic HMAC-SHA256 Signature Verification
+        log_substep("9.3", "Dispatch synchronous test ping and verify HMAC-SHA256 signature in Python")
+        res_ping = self.client.post(f"{self.gateway_url}/api/v1/webhooks/{webhook_id}/test")
+        self.assert_true(res_ping.status_code == 200, "POST /api/v1/webhooks/:id/test HTTP 200")
+        ping_deliv = res_ping.json()
+        self.assert_true(ping_deliv.get("status") == "DELIVERED", "Webhook ping delivery status: DELIVERED")
+        self.assert_true(ping_deliv.get("http_status") == 200, "Webhook ping response HTTP 200")
+
+        # Wait for receiver to register the request
+        timeout = 3.0
+        start = time.time()
+        while len(EphemeralWebhookHandler.events) < 1 and (time.time() - start) < timeout:
+            time.sleep(0.05)
+
+        self.assert_true(len(EphemeralWebhookHandler.events) >= 1, f"Received {len(EphemeralWebhookHandler.events)} webhook event(s)")
+        ping_event = EphemeralWebhookHandler.events[0]
+        self.assert_true(ping_event["event_type"] == "WEBHOOK_TEST", f"Event header: {ping_event['event_type']}")
+        self.assert_true(ping_event["delivery_id"] != "", f"Delivery header present: {ping_event['delivery_id']}")
+        self.assert_true(ping_event["timestamp"] != "", f"Timestamp header present: {ping_event['timestamp']}")
+
+        # Validate authentic HMAC signature
+        ts = ping_event["timestamp"]
+        body_raw = ping_event["body"]
+        sig_header = ping_event["signature"]
+        expected_sig = "sha256=" + hmac.new(
+            wh_secret.encode("utf-8"),
+            f"{ts}.{body_raw}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        self.assert_true(sig_header == expected_sig, f"HMAC-SHA256 signature authentic: {sig_header}")
+        log_info(f"Verified webhook signature against payload ({len(body_raw)} bytes)")
+
+        # 4. Underwriting Policy Discovery & Custom Policy Creation
+        log_substep("9.4", "Verify policy registry, active standard profile, and register custom policy")
+        res_pol = self.client.get(f"{self.gateway_url}/api/v1/policies")
+        self.assert_true(res_pol.status_code == 200, "GET /api/v1/policies HTTP 200")
+        pol_data = res_pol.json()
+        self.assert_true(pol_data.get("active_policy_id") == "balanced_standard", "Active policy is balanced_standard by default")
+        policies = pol_data.get("policies", [])
+        policy_ids = [p.get("policy_id") for p in policies]
+        self.assert_true("balanced_standard" in policy_ids, "Policy balanced_standard present")
+        self.assert_true("strict_nbfc" in policy_ids, "Policy strict_nbfc present")
+        self.assert_true("instant_micro_loan" in policy_ids, "Policy instant_micro_loan present")
+
+        # Register custom policy
+        res_create_pol = self.client.post(
+            f"{self.gateway_url}/api/v1/policies",
+            json={
+                "policy_id": "fintech_pilot_v1",
+                "name": "FinTech Pilot V1",
+                "description": "High velocity retail loan profile",
+                "rules": {
+                    "flag_threshold": 30.0,
+                    "block_threshold": 75.0,
+                    "weight_math_failure": 40.0,
+                    "weight_font_outlier": 20.0,
+                    "weight_metadata_tamper": 15.0,
+                    "weight_whiteout_or_incremental": 40.0,
+                    "weight_id_ela_tamper": 45.0,
+                    "weight_id_ela_suspicious": 20.0,
+                    "weight_liveness_spoof": 50.0,
+                    "weight_duplicate_hash": 55.0,
+                    "weight_circular_fraud": 40.0,
+                    "weight_circular_suspicious": 20.0,
+                    "weight_identity_mismatch": 50.0,
+                    "weight_identity_partial_mismatch": 15.0,
+                    "hard_block_on_math_failure": True,
+                    "hard_block_on_spoof": True,
+                    "hard_block_on_identity_mismatch": True,
+                },
+            },
+        )
+        self.assert_true(res_create_pol.status_code == 200, "POST /api/v1/policies HTTP 200")
+        self.assert_true(res_create_pol.json().get("policy_id") == "fintech_pilot_v1", "Custom policy created")
+
+        # 5. Live Case Re-scoring Flow
+        log_substep("9.5", "Execute live case re-scoring with policy parameterization and verify webhook event")
+        # Create a test case with unique clean PDF to prevent repeat hash trigger
+        res_create_case = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-POLICY-E2E", "borrower_name": "Rohan Mehta", "requested_amount": 150000.0},
+        )
+        self.assert_true(res_create_case.status_code == 201, "POST /cases HTTP 201 Created")
+        policy_case_id = res_create_case.json()["id"]
+
+        import fitz
+        import uuid
+        clean_pdf_path = FIXTURES_DIR / "clean_statement.pdf"
+        pdf_doc = fitz.open(clean_pdf_path)
+        pdf_doc.set_metadata({
+            "producer": "ReportLab PDF Library - Corporate Statement Core v3.1",
+            "creator": "ReportLab Core Statement Generator",
+            "title": f"Account Statement - {uuid.uuid4()}",
+            "creationDate": "D:20261101100000Z",
+            "modDate": "D:20261101100000Z",
+        })
+        unique_pdf_bytes = pdf_doc.tobytes()
+        pdf_doc.close()
+
+        res_upload = self.client.post(
+            f"{self.gateway_url}/cases/{policy_case_id}/bank-pdf",
+            files={"file": ("statement.pdf", unique_pdf_bytes, "application/pdf")},
+        )
+        self.assert_true(res_upload.status_code == 200, "POST /cases/:id/bank-pdf HTTP 200")
+        case_initial = self.client.get(f"{self.gateway_url}/cases/{policy_case_id}").json()
+        self.assert_true(case_initial["verdict"] == "ALLOW", f"Pristine unique case verdict: ALLOW (got {case_initial['verdict']})")
+
+        # Re-score with strict_nbfc
+        events_count_before = len(EphemeralWebhookHandler.events)
+        res_rescore = self.client.post(
+            f"{self.gateway_url}/api/v1/cases/{policy_case_id}/rescore",
+            json={"policy_id": "strict_nbfc"},
+        )
+        self.assert_true(res_rescore.status_code == 200, "POST /api/v1/cases/:id/rescore HTTP 200")
+        rescore_data = res_rescore.json()
+        self.assert_true(rescore_data.get("policy_id") == "strict_nbfc", "Case re-scored with policy strict_nbfc")
+        self.assert_true(rescore_data.get("new_verdict") == "ALLOW", "Pristine case remains ALLOW under strict_nbfc")
+        self.assert_true(rescore_data["case"]["trust_token"]["payload"].get("policy_id") == "strict_nbfc", "Re-scored trust token carries policy_id strict_nbfc")
+
+        # Now re-score back with balanced_standard
+        res_rescore_back = self.client.post(
+            f"{self.gateway_url}/api/v1/cases/{policy_case_id}/rescore",
+            json={"policy_id": "balanced_standard"},
+        )
+        self.assert_true(res_rescore_back.status_code == 200, "POST /api/v1/cases/:id/rescore back to balanced_standard HTTP 200")
+        rescore_back_data = res_rescore_back.json()
+        self.assert_true(rescore_back_data.get("new_verdict") == "ALLOW", "Verdict remains ALLOW under balanced_standard")
+        self.assert_true(rescore_back_data["case"]["trust_token"]["payload"].get("policy_id") == "balanced_standard", "Re-scored trust token carries policy_id balanced_standard")
+
+        # Wait for asynchronous CASE_RESCORED webhook delivery
+        timeout = 3.0
+        start = time.time()
+        while len(EphemeralWebhookHandler.events) <= events_count_before and (time.time() - start) < timeout:
+            time.sleep(0.05)
+
+        self.assert_true(len(EphemeralWebhookHandler.events) > events_count_before, "Asynchronous webhook delivery received for CASE_RESCORED")
+        rescore_event = next((e for e in EphemeralWebhookHandler.events if e["event_type"] == "CASE_RESCORED"), None)
+        self.assert_true(rescore_event is not None, "Received webhook event: CASE_RESCORED")
+        log_info(f"CASE_RESCORED webhook received with delivery ID: {rescore_event.get('delivery_id')}")
+
+        # 6. Policy Activation and Restoration
+        log_substep("9.6", "Atomically switch active policy and verify audit trail entry")
+        res_act = self.client.post(f"{self.gateway_url}/api/v1/policies/strict_nbfc/activate")
+        self.assert_true(res_act.status_code == 200, "POST /api/v1/policies/strict_nbfc/activate HTTP 200")
+        self.assert_true(res_act.json().get("is_active") is True, "strict_nbfc is active: TRUE")
+
+        res_check_act = self.client.get(f"{self.gateway_url}/api/v1/policies")
+        self.assert_true(res_check_act.json().get("active_policy_id") == "strict_nbfc", "active_policy_id is now strict_nbfc")
+
+        # Switch back to balanced_standard
+        res_act_back = self.client.post(f"{self.gateway_url}/api/v1/policies/balanced_standard/activate")
+        self.assert_true(res_act_back.status_code == 200, "POST /api/v1/policies/balanced_standard/activate HTTP 200")
+        self.assert_true(res_act_back.json().get("is_active") is True, "balanced_standard restored as active policy")
+
+        # 7. Delivery Registry & Webhook Cleanup
+        log_substep("9.7", "Inspect delivery log registry and delete webhook endpoint")
+        res_delivs = self.client.get(f"{self.gateway_url}/api/v1/webhooks/deliveries?webhook_id={webhook_id}")
+        self.assert_true(res_delivs.status_code == 200, "GET /api/v1/webhooks/deliveries HTTP 200")
+        delivs_data = res_delivs.json()
+        self.assert_true(delivs_data.get("total", 0) >= 1, f"Recorded deliveries: {delivs_data.get('total')}")
+        for d in delivs_data.get("deliveries", []):
+            self.assert_true(d.get("status") == "DELIVERED", f"Delivery {d.get('delivery_id')} status: DELIVERED")
+
+        # Delete webhook
+        res_del_wh = self.client.delete(f"{self.gateway_url}/api/v1/webhooks/{webhook_id}")
+        self.assert_true(res_del_wh.status_code == 200, "DELETE /api/v1/webhooks/:id HTTP 200")
+        self.assert_true(res_del_wh.json().get("deleted") is True, "Webhook deleted: TRUE")
+
+        res_list_after = self.client.get(f"{self.gateway_url}/api/v1/webhooks")
+        wh_ids_after = [w.get("webhook_id") for w in res_list_after.json().get("webhooks", [])]
+        self.assert_true(webhook_id not in wh_ids_after, "Deleted webhook removed from active registry")
+
+        # 8. Cryptographic Audit Chain Verification
+        res_chain = self.client.get(f"{self.gateway_url}/api/v1/audit/verify-chain")
+        self.assert_true(res_chain.status_code == 200, "GET /api/v1/audit/verify-chain HTTP 200")
+        chain_data = res_chain.json()
+        self.assert_true(chain_data.get("valid") is True, "Audit ledger chain remains 100% valid after policy & webhook operations")
+        log_info(f"Audit ledger intact with {chain_data.get('total_entries')} hash-chained entries.")
+
+        server.shutdown()
+
+    # =========================================================================
     # Phase G: Queue Listing & Filtering Verification
     # =========================================================================
     def test_cases_queue(self):
@@ -834,6 +1086,7 @@ def main():
         verifier.test_v2_forensics_and_fraud_memory_flow()
         verifier.test_cross_doc_and_cashflow_engine()
         verifier.test_ledger_jwks_and_revocation_flow()
+        verifier.test_policy_engine_and_signed_webhooks()
         verifier.test_cases_queue()
 
         total_elapsed = time.time() - start_total_time

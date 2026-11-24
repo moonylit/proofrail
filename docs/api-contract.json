@@ -37,7 +37,11 @@
         "ID_MASKED_UPLOADED",
         "LIVENESS_ANALYZED",
         "VERDICT_ISSUED",
-        "LENDER_DECISION"
+        "LENDER_DECISION",
+        "CASE_RESCORED",
+        "POLICY_ACTIVATED",
+        "WEBHOOK_REGISTERED",
+        "TRUST_TOKEN_REVOKED"
       ]
     },
     "QrPayload": {
@@ -218,6 +222,173 @@
         "cross_doc_consistency": {
           "anyOf": [{ "$ref": "#/definitions/CrossDocConsistency" }, { "type": "null" }]
         }
+      }
+    },
+    "PolicyRules": {
+      "type": "object",
+      "required": [
+        "flag_threshold",
+        "block_threshold",
+        "math_error_points",
+        "font_outlier_points",
+        "pdf_producer_mismatch_points",
+        "high_compression_points",
+        "liveness_low_conf_points",
+        "liveness_spoof_points",
+        "circular_cashflow_points",
+        "cross_doc_mismatch_points",
+        "duplicate_hash_points",
+        "auto_reject_on_math_error",
+        "auto_reject_on_liveness_spoof",
+        "auto_reject_on_circular_cashflow",
+        "auto_reject_on_repeat_submission"
+      ],
+      "properties": {
+        "flag_threshold": { "type": "number", "example": 25.0 },
+        "block_threshold": { "type": "number", "example": 70.0 },
+        "math_error_points": { "type": "number", "example": 50.0 },
+        "font_outlier_points": { "type": "number", "example": 20.0 },
+        "pdf_producer_mismatch_points": { "type": "number", "example": 15.0 },
+        "high_compression_points": { "type": "number", "example": 15.0 },
+        "liveness_low_conf_points": { "type": "number", "example": 20.0 },
+        "liveness_spoof_points": { "type": "number", "example": 90.0 },
+        "circular_cashflow_points": { "type": "number", "example": 40.0 },
+        "cross_doc_mismatch_points": { "type": "number", "example": 35.0 },
+        "duplicate_hash_points": { "type": "number", "example": 60.0 },
+        "auto_reject_on_math_error": { "type": "boolean", "example": true },
+        "auto_reject_on_liveness_spoof": { "type": "boolean", "example": true },
+        "auto_reject_on_circular_cashflow": { "type": "boolean", "example": true },
+        "auto_reject_on_repeat_submission": { "type": "boolean", "example": false }
+      }
+    },
+    "UnderwritingPolicy": {
+      "type": "object",
+      "required": ["policy_id", "name", "description", "is_active", "rules", "updated_at"],
+      "properties": {
+        "policy_id": { "type": "string", "example": "balanced_standard" },
+        "name": { "type": "string", "example": "Balanced Standard" },
+        "description": { "type": "string", "example": "Default balanced risk policy." },
+        "is_active": { "type": "boolean", "example": true },
+        "rules": { "$ref": "#/definitions/PolicyRules" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CreatePolicyRequest": {
+      "type": "object",
+      "required": ["policy_id", "name", "description", "rules"],
+      "properties": {
+        "policy_id": { "type": "string", "example": "custom_fintech" },
+        "name": { "type": "string", "example": "Custom FinTech Policy" },
+        "description": { "type": "string", "example": "Custom policy profile." },
+        "rules": { "$ref": "#/definitions/PolicyRules" }
+      }
+    },
+    "ListPoliciesResponse": {
+      "type": "object",
+      "required": ["active_policy_id", "policies", "total"],
+      "properties": {
+        "active_policy_id": { "type": "string", "example": "balanced_standard" },
+        "policies": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/UnderwritingPolicy" }
+        },
+        "total": { "type": "integer", "example": 3 }
+      }
+    },
+    "RescoreCaseRequest": {
+      "type": "object",
+      "properties": {
+        "policy_id": { "type": ["string", "null"], "example": "strict_nbfc" }
+      }
+    },
+    "RescoreCaseResponse": {
+      "type": "object",
+      "required": ["case_id", "policy_id", "policy_name", "previous_verdict", "new_verdict", "previous_score", "new_score", "score_breakdown", "case"],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "policy_id": { "type": "string", "example": "strict_nbfc" },
+        "policy_name": { "type": "string", "example": "Strict NBFC Policy" },
+        "previous_verdict": { "$ref": "#/definitions/RiskVerdict" },
+        "new_verdict": { "$ref": "#/definitions/RiskVerdict" },
+        "previous_score": { "type": ["number", "null"] },
+        "new_score": { "type": "number" },
+        "score_breakdown": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/ScoreSignal" }
+        },
+        "case": { "$ref": "#/definitions/Case" }
+      }
+    },
+    "WebhookEndpoint": {
+      "type": "object",
+      "required": ["webhook_id", "url", "secret", "events", "active", "created_at"],
+      "properties": {
+        "webhook_id": { "type": "string", "example": "whk_d3b07384d11346fba0ef2fcb0fa8ffb0" },
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret": { "type": "string", "example": "whsec_e5b1cf941a37c95e13d9be58296d926b" },
+        "events": { "type": "array", "items": { "type": "string" }, "example": ["*"] },
+        "active": { "type": "boolean", "example": true },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "WebhookEndpointView": {
+      "type": "object",
+      "required": ["webhook_id", "url", "secret_preview", "events", "active", "created_at"],
+      "properties": {
+        "webhook_id": { "type": "string", "example": "whk_d3b07384d11346fba0ef2fcb0fa8ffb0" },
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret_preview": { "type": "string", "example": "whsec_****926b" },
+        "events": { "type": "array", "items": { "type": "string" }, "example": ["*"] },
+        "active": { "type": "boolean", "example": true },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CreateWebhookRequest": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret": { "type": ["string", "null"], "example": "whsec_optional_custom_secret" },
+        "events": { "type": ["array", "null"], "items": { "type": "string" }, "example": ["TRUST_TOKEN_ISSUED", "CASE_RESCORED"] }
+      }
+    },
+    "ListWebhooksResponse": {
+      "type": "object",
+      "required": ["webhooks", "total"],
+      "properties": {
+        "webhooks": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/WebhookEndpointView" }
+        },
+        "total": { "type": "integer", "example": 1 }
+      }
+    },
+    "WebhookDelivery": {
+      "type": "object",
+      "required": ["delivery_id", "webhook_id", "event_type", "payload_json", "signature", "status", "attempts", "created_at"],
+      "properties": {
+        "delivery_id": { "type": "string", "format": "uuid" },
+        "webhook_id": { "type": "string" },
+        "event_type": { "type": "string", "example": "TRUST_TOKEN_ISSUED" },
+        "case_id": { "type": ["string", "null"], "format": "uuid" },
+        "payload_json": { "type": "string" },
+        "signature": { "type": "string", "example": "sha256=1234567890abcdef..." },
+        "status": { "type": "string", "enum": ["DELIVERED", "FAILED"] },
+        "http_status": { "type": ["integer", "null"], "example": 200 },
+        "attempts": { "type": "integer", "example": 1 },
+        "error_message": { "type": ["string", "null"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ListDeliveriesResponse": {
+      "type": "object",
+      "required": ["deliveries", "total"],
+      "properties": {
+        "deliveries": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/WebhookDelivery" }
+        },
+        "total": { "type": "integer" }
       }
     },
     "LivenessReport": {
@@ -484,6 +655,8 @@
           "anyOf": [{ "$ref": "#/definitions/RiskVerdict" }, { "type": "null" }]
         },
         "composite_score": { "type": ["number", "null"], "example": 87.5 },
+        "policy_id": { "type": ["string", "null"], "example": "balanced_standard" },
+        "policy_name": { "type": ["string", "null"], "example": "Balanced Standard" },
         "final_decision": {
           "anyOf": [{ "$ref": "#/definitions/LenderDecision" }, { "type": "null" }]
         },
@@ -505,6 +678,173 @@
         "cross_doc_consistency": {
           "anyOf": [{ "$ref": "#/definitions/CrossDocConsistency" }, { "type": "null" }]
         }
+      }
+    },
+    "PolicyRules": {
+      "type": "object",
+      "required": [
+        "flag_threshold",
+        "block_threshold",
+        "math_error_points",
+        "font_outlier_points",
+        "pdf_producer_mismatch_points",
+        "high_compression_points",
+        "liveness_low_conf_points",
+        "liveness_spoof_points",
+        "circular_cashflow_points",
+        "cross_doc_mismatch_points",
+        "duplicate_hash_points",
+        "auto_reject_on_math_error",
+        "auto_reject_on_liveness_spoof",
+        "auto_reject_on_circular_cashflow",
+        "auto_reject_on_repeat_submission"
+      ],
+      "properties": {
+        "flag_threshold": { "type": "number", "example": 25.0 },
+        "block_threshold": { "type": "number", "example": 70.0 },
+        "math_error_points": { "type": "number", "example": 50.0 },
+        "font_outlier_points": { "type": "number", "example": 20.0 },
+        "pdf_producer_mismatch_points": { "type": "number", "example": 15.0 },
+        "high_compression_points": { "type": "number", "example": 15.0 },
+        "liveness_low_conf_points": { "type": "number", "example": 20.0 },
+        "liveness_spoof_points": { "type": "number", "example": 90.0 },
+        "circular_cashflow_points": { "type": "number", "example": 40.0 },
+        "cross_doc_mismatch_points": { "type": "number", "example": 35.0 },
+        "duplicate_hash_points": { "type": "number", "example": 60.0 },
+        "auto_reject_on_math_error": { "type": "boolean", "example": true },
+        "auto_reject_on_liveness_spoof": { "type": "boolean", "example": true },
+        "auto_reject_on_circular_cashflow": { "type": "boolean", "example": true },
+        "auto_reject_on_repeat_submission": { "type": "boolean", "example": false }
+      }
+    },
+    "UnderwritingPolicy": {
+      "type": "object",
+      "required": ["policy_id", "name", "description", "is_active", "rules", "updated_at"],
+      "properties": {
+        "policy_id": { "type": "string", "example": "balanced_standard" },
+        "name": { "type": "string", "example": "Balanced Standard" },
+        "description": { "type": "string", "example": "Default balanced risk policy." },
+        "is_active": { "type": "boolean", "example": true },
+        "rules": { "$ref": "#/definitions/PolicyRules" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CreatePolicyRequest": {
+      "type": "object",
+      "required": ["policy_id", "name", "description", "rules"],
+      "properties": {
+        "policy_id": { "type": "string", "example": "custom_fintech" },
+        "name": { "type": "string", "example": "Custom FinTech Policy" },
+        "description": { "type": "string", "example": "Custom policy profile." },
+        "rules": { "$ref": "#/definitions/PolicyRules" }
+      }
+    },
+    "ListPoliciesResponse": {
+      "type": "object",
+      "required": ["active_policy_id", "policies", "total"],
+      "properties": {
+        "active_policy_id": { "type": "string", "example": "balanced_standard" },
+        "policies": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/UnderwritingPolicy" }
+        },
+        "total": { "type": "integer", "example": 3 }
+      }
+    },
+    "RescoreCaseRequest": {
+      "type": "object",
+      "properties": {
+        "policy_id": { "type": ["string", "null"], "example": "strict_nbfc" }
+      }
+    },
+    "RescoreCaseResponse": {
+      "type": "object",
+      "required": ["case_id", "policy_id", "policy_name", "previous_verdict", "new_verdict", "previous_score", "new_score", "score_breakdown", "case"],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "policy_id": { "type": "string", "example": "strict_nbfc" },
+        "policy_name": { "type": "string", "example": "Strict NBFC Policy" },
+        "previous_verdict": { "$ref": "#/definitions/RiskVerdict" },
+        "new_verdict": { "$ref": "#/definitions/RiskVerdict" },
+        "previous_score": { "type": ["number", "null"] },
+        "new_score": { "type": "number" },
+        "score_breakdown": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/ScoreSignal" }
+        },
+        "case": { "$ref": "#/definitions/Case" }
+      }
+    },
+    "WebhookEndpoint": {
+      "type": "object",
+      "required": ["webhook_id", "url", "secret", "events", "active", "created_at"],
+      "properties": {
+        "webhook_id": { "type": "string", "example": "whk_d3b07384d11346fba0ef2fcb0fa8ffb0" },
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret": { "type": "string", "example": "whsec_e5b1cf941a37c95e13d9be58296d926b" },
+        "events": { "type": "array", "items": { "type": "string" }, "example": ["*"] },
+        "active": { "type": "boolean", "example": true },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "WebhookEndpointView": {
+      "type": "object",
+      "required": ["webhook_id", "url", "secret_preview", "events", "active", "created_at"],
+      "properties": {
+        "webhook_id": { "type": "string", "example": "whk_d3b07384d11346fba0ef2fcb0fa8ffb0" },
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret_preview": { "type": "string", "example": "whsec_****926b" },
+        "events": { "type": "array", "items": { "type": "string" }, "example": ["*"] },
+        "active": { "type": "boolean", "example": true },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CreateWebhookRequest": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "example": "https://api.lender.com/webhooks/proofrail" },
+        "secret": { "type": ["string", "null"], "example": "whsec_optional_custom_secret" },
+        "events": { "type": ["array", "null"], "items": { "type": "string" }, "example": ["TRUST_TOKEN_ISSUED", "CASE_RESCORED"] }
+      }
+    },
+    "ListWebhooksResponse": {
+      "type": "object",
+      "required": ["webhooks", "total"],
+      "properties": {
+        "webhooks": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/WebhookEndpointView" }
+        },
+        "total": { "type": "integer", "example": 1 }
+      }
+    },
+    "WebhookDelivery": {
+      "type": "object",
+      "required": ["delivery_id", "webhook_id", "event_type", "payload_json", "signature", "status", "attempts", "created_at"],
+      "properties": {
+        "delivery_id": { "type": "string", "format": "uuid" },
+        "webhook_id": { "type": "string" },
+        "event_type": { "type": "string", "example": "TRUST_TOKEN_ISSUED" },
+        "case_id": { "type": ["string", "null"], "format": "uuid" },
+        "payload_json": { "type": "string" },
+        "signature": { "type": "string", "example": "sha256=1234567890abcdef..." },
+        "status": { "type": "string", "enum": ["DELIVERED", "FAILED"] },
+        "http_status": { "type": ["integer", "null"], "example": 200 },
+        "attempts": { "type": "integer", "example": 1 },
+        "error_message": { "type": ["string", "null"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ListDeliveriesResponse": {
+      "type": "object",
+      "required": ["deliveries", "total"],
+      "properties": {
+        "deliveries": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/WebhookDelivery" }
+        },
+        "total": { "type": "integer" }
       }
     }
   },
@@ -826,6 +1166,135 @@
             }
           }
         }
+      ],
+      "policy": [
+        {
+          "path": "/api/v1/policies",
+          "method": "GET",
+          "summary": "List all configured underwriting policies and identify which profile is actively applied.",
+          "responses": {
+            "200": {
+              "description": "List of underwriting policies.",
+              "schema": { "$ref": "#/definitions/ListPoliciesResponse" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/policies",
+          "method": "POST",
+          "summary": "Create or update an underwriting policy profile.",
+          "request_body": {
+            "content_type": "application/json",
+            "schema": { "$ref": "#/definitions/CreatePolicyRequest" }
+          },
+          "responses": {
+            "200": {
+              "description": "Policy created or updated.",
+              "schema": { "$ref": "#/definitions/UnderwritingPolicy" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/policies/{policy_id}/activate",
+          "method": "POST",
+          "summary": "Atomically activate an underwriting policy profile for subsequent evaluations and re-scoring.",
+          "parameters": [
+            { "name": "policy_id", "in": "path", "type": "string", "required": true }
+          ],
+          "responses": {
+            "200": {
+              "description": "Activated policy.",
+              "schema": { "$ref": "#/definitions/UnderwritingPolicy" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/cases/{id}/rescore",
+          "method": "POST",
+          "summary": "Re-score an existing case with an explicit or currently active underwriting policy.",
+          "parameters": [
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+          ],
+          "request_body": {
+            "content_type": "application/json",
+            "schema": { "$ref": "#/definitions/RescoreCaseRequest" }
+          },
+          "responses": {
+            "200": {
+              "description": "Case re-scored with updated verdict, score breakdown, and Ed25519 trust token.",
+              "schema": { "$ref": "#/definitions/RescoreCaseResponse" }
+            }
+          }
+        }
+      ],
+      "webhooks": [
+        {
+          "path": "/api/v1/webhooks",
+          "method": "POST",
+          "summary": "Register a new webhook endpoint with custom or auto-generated HMAC secret.",
+          "request_body": {
+            "content_type": "application/json",
+            "schema": { "$ref": "#/definitions/CreateWebhookRequest" }
+          },
+          "responses": {
+            "201": {
+              "description": "Registered webhook endpoint.",
+              "schema": { "$ref": "#/definitions/WebhookEndpoint" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/webhooks",
+          "method": "GET",
+          "summary": "List all registered webhook endpoints with masked secrets.",
+          "responses": {
+            "200": {
+              "description": "List of registered webhooks.",
+              "schema": { "$ref": "#/definitions/ListWebhooksResponse" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/webhooks/{webhook_id}",
+          "method": "DELETE",
+          "summary": "Delete a registered webhook endpoint.",
+          "parameters": [
+            { "name": "webhook_id", "in": "path", "type": "string", "required": true }
+          ],
+          "responses": {
+            "200": { "description": "Webhook deleted." }
+          }
+        },
+        {
+          "path": "/api/v1/webhooks/{webhook_id}/test",
+          "method": "POST",
+          "summary": "Send a synchronous test ping event to verify HMAC signature verification.",
+          "parameters": [
+            { "name": "webhook_id", "in": "path", "type": "string", "required": true }
+          ],
+          "responses": {
+            "200": {
+              "description": "Webhook test delivery log.",
+              "schema": { "$ref": "#/definitions/WebhookDelivery" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/webhooks/deliveries",
+          "method": "GET",
+          "summary": "List historical webhook deliveries with optional webhook_id filter and limit.",
+          "parameters": [
+            { "name": "webhook_id", "in": "query", "type": "string", "required": false },
+            { "name": "limit", "in": "query", "type": "integer", "required": false, "default": 50 }
+          ],
+          "responses": {
+            "200": {
+              "description": "List of webhook deliveries.",
+              "schema": { "$ref": "#/definitions/ListDeliveriesResponse" }
+            }
+          }
+        }
+      ]
       ]
     },
     "internal_forensics_worker": [
