@@ -77,6 +77,7 @@ apps/lender_dashboard/build/
 
 # Kotlin & Android (Apps/Borrower Android)
 .gradle/
+.kotlin/
 **/build/
 apps/borrower_android/app/build/
 *.iml
