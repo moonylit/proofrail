@@ -106,6 +106,32 @@ pub async fn upload_bank_pdf(
         }
     }
 
+    // Cross-document identity check (comparing loan application borrower name vs PDF account holder)
+    if let Some(ref holder_name) = report.account_holder_name {
+        let cross_doc_url = format!("{}/internal/analyze/cross-doc", state.forensics_url);
+        let cross_payload = json!({
+            "declared_borrower_name": existing_case.borrower_name,
+            "pdf_account_holder": holder_name,
+            "id_holder_name": serde_json::Value::Null,
+        });
+
+        if let Ok(cross_res) = state.http_client.post(&cross_doc_url).json(&cross_payload).send().await {
+            if cross_res.status().is_success() {
+                if let Ok(cross_doc) = cross_res.json::<CrossDocConsistency>().await {
+                    if cross_doc.status == "MISMATCH" {
+                        let reason_msg = "ACCOUNT HOLDER NAME MISMATCH BETWEEN LOAN APPLICATION AND BANK STATEMENT".to_string();
+                        if let Some(ref mut reasons) = report.reasons {
+                            reasons.push(reason_msg);
+                        } else {
+                            report.reasons = Some(vec![reason_msg]);
+                        }
+                    }
+                    report.cross_doc_consistency = Some(cross_doc);
+                }
+            }
+        }
+    }
+
     let report_val = serde_json::to_value(&report)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 

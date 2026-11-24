@@ -86,6 +86,7 @@ pub async fn create_case(
         liveness_report: None,
         id_report: None,
         trust_token: None,
+        cross_doc_consistency: None,
         score_breakdown: vec![],
     };
 
@@ -189,6 +190,8 @@ pub async fn load_sample(
 
     let filename = if sample_type.contains("tamper") {
         "tampered_statement.pdf"
+    } else if sample_type.contains("circular") || sample_type.contains("cashflow") {
+        "circular_cashflow_statement.pdf"
     } else {
         "clean_statement.pdf"
     };
@@ -271,6 +274,38 @@ pub async fn load_sample(
             reasons.push(reason_msg);
         } else {
             report.reasons = Some(vec![reason_msg]);
+        }
+    }
+
+    // Cross-document identity check (comparing borrower name vs PDF account holder)
+    if let Some(ref holder_name) = report.account_holder_name {
+        let declared_name = if sample_type == "clean" {
+            holder_name.as_str()
+        } else {
+            &existing_case.borrower_name
+        };
+
+        let cross_doc_url = format!("{}/internal/analyze/cross-doc", state.forensics_url);
+        let cross_payload = json!({
+            "declared_borrower_name": declared_name,
+            "pdf_account_holder": holder_name,
+            "id_holder_name": serde_json::Value::Null,
+        });
+
+        if let Ok(cross_res) = state.http_client.post(&cross_doc_url).json(&cross_payload).send().await {
+            if cross_res.status().is_success() {
+                if let Ok(cross_doc) = cross_res.json::<CrossDocConsistency>().await {
+                    if cross_doc.status == "MISMATCH" {
+                        let reason_msg = "ACCOUNT HOLDER NAME MISMATCH BETWEEN LOAN APPLICATION AND BANK STATEMENT".to_string();
+                        if let Some(ref mut reasons) = report.reasons {
+                            reasons.push(reason_msg);
+                        } else {
+                            report.reasons = Some(vec![reason_msg]);
+                        }
+                    }
+                    report.cross_doc_consistency = Some(cross_doc);
+                }
+            }
         }
     }
 
