@@ -26,6 +26,48 @@ class GatewayClient {
     }
   }
 
+  Future<int?> measureLatency() async {
+    final sw = Stopwatch()..start();
+    try {
+      final url = Uri.parse('$_baseUrl/health');
+      final res = await _httpClient.get(url).timeout(const Duration(seconds: 4));
+      sw.stop();
+      if (res.statusCode == 200) {
+        return sw.elapsedMilliseconds;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Case> uploadBankPdf(
+    String caseId,
+    List<int> pdfBytes, {
+    String filename = 'statement.pdf',
+  }) async {
+    final url = Uri.parse('$_baseUrl/cases/$caseId/bank-pdf');
+    final request = http.MultipartRequest('POST', url);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        pdfBytes,
+        filename: filename,
+      ),
+    );
+
+    final streamedRes =
+        await _httpClient.send(request).timeout(const Duration(seconds: 30));
+    final res = await http.Response.fromStream(streamedRes);
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to upload bank PDF: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    return getCaseDetail(caseId);
+  }
+
   Future<List<Case>> listCases({String? status, int limit = 100}) async {
     var uri = Uri.parse('$_baseUrl/cases');
     final queryParams = <String, String>{
