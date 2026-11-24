@@ -1,0 +1,452 @@
+package com.proofrail.borrower.screens
+
+import android.annotation.SuppressLint
+import android.view.ViewGroup
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.proofrail.borrower.ui.theme.BackgroundCanvas
+import com.proofrail.borrower.ui.theme.BorderHairline
+import com.proofrail.borrower.ui.theme.CodeLabel
+import com.proofrail.borrower.ui.theme.PrimaryButton
+import com.proofrail.borrower.ui.theme.PrimaryButtonText
+import com.proofrail.borrower.ui.theme.StatusCrimson
+import com.proofrail.borrower.ui.theme.StatusEmerald
+import com.proofrail.borrower.ui.theme.SurfaceCard
+import com.proofrail.borrower.ui.theme.TextPrimary
+import com.proofrail.borrower.ui.theme.TextSecondary
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+data class QrPayloadResult(
+    val gatewayUrl: String,
+    val caseId: String,
+    val flashChallenge: List<String>,
+    val expiresAt: String?
+)
+
+object QrPayloadParser {
+    /**
+     * Parses the JSON payload encoded in the Lender Dashboard QR code.
+     * Matches schema: { "gateway_url": "...", "case_id": "...", "flash_challenge": [...] }
+     */
+    fun parse(rawJson: String): QrPayloadResult? {
+        return try {
+            val trimmed = rawJson.trim()
+            val obj = JSONObject(trimmed)
+            val gatewayUrl = obj.getString("gateway_url").trimEnd('/')
+            val caseId = obj.getString("case_id").trim()
+
+            val challengeList = mutableListOf<String>()
+            val challengeArray = obj.optJSONArray("flash_challenge")
+            if (challengeArray != null) {
+                for (i in 0 until challengeArray.length()) {
+                    challengeList.add(challengeArray.getString(i))
+                }
+            }
+            if (challengeList.isEmpty()) {
+                challengeList.addAll(listOf("#00FF00", "#0066FF", "#FF00AA"))
+            }
+
+            val expiresAt = obj.optString("expires_at", null)
+
+            QrPayloadResult(
+                gatewayUrl = gatewayUrl,
+                caseId = caseId,
+                flashChallenge = challengeList,
+                expiresAt = expiresAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+@SuppressLint("UnsafeOptInUsageError")
+@Composable
+fun QrScanScreen(
+    onHandshakeSuccess: (QrPayloadResult) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isManualEntry by remember { mutableStateOf(false) }
+    var manualGatewayUrl by remember { mutableStateOf("http://10.0.2.2:4000") }
+    var manualCaseId by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isProcessingQr by remember { mutableStateOf(false) }
+
+    val coroutineScope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BackgroundCanvas)
+            .padding(20.dp)
+    ) {
+        // Institutional Top Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "PROOFRAIL",
+                    style = CodeLabel.copy(fontWeight = FontWeight.Bold, letterSpacing = 2.sp),
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Borrower Handshake",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFFE4E4E7).copy(alpha = 0.5f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "STEP 1 OF 3",
+                    style = CodeLabel.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    color = TextPrimary
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Mode Selector Tab (Scan QR vs Manual Entry)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(SurfaceCard)
+                .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                .padding(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (!isManualEntry) PrimaryButton else Color.Transparent)
+                    .clickable { isManualEntry = false }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Scan QR",
+                        tint = if (!isManualEntry) PrimaryButtonText else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Scan QR",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (!isManualEntry) PrimaryButtonText else TextSecondary
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isManualEntry) PrimaryButton else Color.Transparent)
+                    .clickable { isManualEntry = true }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Manual Entry",
+                        tint = if (isManualEntry) PrimaryButtonText else TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Manual Entry",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isManualEntry) PrimaryButtonText else TextSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (!isManualEntry) {
+            // Live CameraX QR Scanner Box
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        val previewView = PreviewView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+
+                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                        cameraProviderFuture.addListener({
+                            val cameraProvider = cameraProviderFuture.get()
+                            val preview = Preview.Builder().build().also {
+                                it.setSurfaceProvider(previewView.surfaceProvider)
+                            }
+
+                            val barcodeScanner = BarcodeScanning.getClient()
+                            val analysisExecutor = Executors.newSingleThreadExecutor()
+
+                            val imageAnalysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                                .also { analysis ->
+                                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                        val mediaImage = imageProxy.image
+                                        if (mediaImage != null && !isProcessingQr) {
+                                            val image = InputImage.fromMediaImage(
+                                                mediaImage,
+                                                imageProxy.imageInfo.rotationDegrees
+                                            )
+                                            barcodeScanner.process(image)
+                                                .addOnSuccessListener { barcodes ->
+                                                    for (barcode in barcodes) {
+                                                        val raw = barcode.rawValue
+                                                        if (!raw.isNullOrBlank()) {
+                                                            val parsed = QrPayloadParser.parse(raw)
+                                                            if (parsed != null && !isProcessingQr) {
+                                                                isProcessingQr = true
+                                                                coroutineScope.launch {
+                                                                    onHandshakeSuccess(parsed)
+                                                                }
+                                                                break
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .addOnCompleteListener {
+                                                    imageProxy.close()
+                                                }
+                                        } else {
+                                            imageProxy.close()
+                                        }
+                                    }
+                                }
+
+                            try {
+                                cameraProvider.unbindAll()
+                                cameraProvider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    imageAnalysis
+                                )
+                            } catch (exc: Exception) {
+                                errorMessage = "Camera error: ${exc.message}"
+                            }
+                        }, ContextCompat.getMainExecutor(ctx))
+
+                        previewView
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Reticle targeting frame
+                Box(
+                    modifier = Modifier
+                        .size(240.dp)
+                        .border(2.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+                )
+
+                if (isProcessingQr) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = StatusEmerald, strokeWidth = 2.dp)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Point camera at the verification QR code shown on the Lender Dashboard.",
+                fontSize = 12.sp,
+                color = TextSecondary,
+                lineHeight = 16.sp
+            )
+        } else {
+            // Manual Gateway URL & Case ID Entry Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceCard)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Manual Handshake",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Enter the gateway URL and case identifier directly if running in emulator.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                )
+
+                Text(
+                    text = "GATEWAY URL",
+                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = manualGatewayUrl,
+                    onValueChange = { manualGatewayUrl = it },
+                    singleLine = true,
+                    textStyle = CodeLabel,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TextPrimary,
+                        unfocusedBorderColor = BorderHairline
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = "CASE ID (UUID)",
+                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = manualCaseId,
+                    onValueChange = { manualCaseId = it },
+                    placeholder = { Text("e.g. d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0", style = CodeLabel, color = Color.Gray) },
+                    singleLine = true,
+                    textStyle = CodeLabel,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TextPrimary,
+                        unfocusedBorderColor = BorderHairline
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (errorMessage != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = errorMessage ?: "",
+                        fontSize = 12.sp,
+                        color = StatusCrimson
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Button(
+                    onClick = {
+                        val trimmedUrl = manualGatewayUrl.trim()
+                        val trimmedCase = manualCaseId.trim()
+                        if (trimmedUrl.isBlank() || trimmedCase.isBlank()) {
+                            errorMessage = "Please enter both Gateway URL and Case ID."
+                            return@Button
+                        }
+                        errorMessage = null
+                        onHandshakeSuccess(
+                            QrPayloadResult(
+                                gatewayUrl = trimmedUrl,
+                                caseId = trimmedCase,
+                                flashChallenge = listOf("#00FF00", "#0066FF", "#FF00AA"),
+                                expiresAt = null
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryButton,
+                        contentColor = PrimaryButtonText
+                    ),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "Connect to Case",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+    }
+}
