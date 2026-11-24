@@ -1,0 +1,18 @@
+# GitHub Linguist configuration
+# Mark platform boilerplate and build tooling as generated to highlight authored languages: Dart, Rust, Python, Kotlin
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.db binary
+
+apps/lender_dashboard/windows/** linguist-generated=true
+apps/lender_dashboard/web/** linguist-generated=true
+apps/lender_dashboard/linux/** linguist-generated=true
+apps/lender_dashboard/macos/** linguist-generated=true
+apps/lender_dashboard/ios/** linguist-generated=true
+apps/lender_dashboard/android/** linguist-generated=true
+apps/borrower_android/gradle/** linguist-generated=true
+apps/borrower_android/gradlew linguist-generated=true
+apps/borrower_android/gradlew.bat linguist-generated=true
