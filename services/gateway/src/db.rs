@@ -236,8 +236,30 @@ async fn build_full_case(
         pdf_report,
         liveness_report,
         id_report,
-        trust_token,
+        trust_token: trust_token.clone(),
+        score_breakdown: trust_token.as_ref().map(|t| t.payload.score_breakdown.clone()).unwrap_or_default(),
     })
+}
+
+pub async fn find_duplicate_hash_cases(
+    pool: &SqlitePool,
+    current_case_id: &str,
+    sha256: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        r#"
+        SELECT DISTINCT case_id FROM forensic_reports
+        WHERE case_id != ? AND json_extract(data, '$.sha256') = ?
+        ORDER BY id DESC
+        "#,
+    )
+    .bind(current_case_id)
+    .bind(sha256)
+    .fetch_all(pool)
+    .await?;
+
+    let case_ids: Vec<String> = rows.into_iter().map(|r| r.get("case_id")).collect();
+    Ok(case_ids)
 }
 
 pub async fn save_forensic_report(

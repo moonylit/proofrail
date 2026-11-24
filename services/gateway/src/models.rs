@@ -78,6 +78,13 @@ pub struct BalanceAuditRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScoreSignal {
+    pub signal: String,
+    pub points: f64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForensicPdfReport {
     pub case_id: String,
     pub file_name: String,
@@ -94,6 +101,21 @@ pub struct ForensicPdfReport {
     pub verdict: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasons: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incremental_edits_detected: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eof_count: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whiteout_detected: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_submission: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_case_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +131,15 @@ pub struct LivenessReport {
     pub verdict: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasons: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moire_score: Option<f64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion_detected: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anti_spoof_notes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +149,33 @@ pub struct IdMaskingReport {
     pub dpdp_compliant: bool,
     pub masked_attributes: Vec<String>,
     pub face_preserved: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub software_flags: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ela_score: Option<f64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspicious_blocks_count: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dpdp_masked_area_pct: Option<f64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasons: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ela_heatmap_base64: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_submission: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_case_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +234,9 @@ pub struct TrustTokenPayload {
     pub issued_at: String,
     pub verdict: RiskVerdict,
     pub composite_score: f64,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub score_breakdown: Vec<ScoreSignal>,
     pub checks: TrustTokenChecks,
     pub data_hashes: TrustTokenHashes,
 }
@@ -206,6 +267,9 @@ pub struct Case {
     pub liveness_report: Option<LivenessReport>,
     pub id_report: Option<IdMaskingReport>,
     pub trust_token: Option<TrustToken>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub score_breakdown: Vec<ScoreSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -71,6 +71,15 @@
         }
       }
     },
+    "ScoreSignal": {
+      "type": "object",
+      "required": ["signal", "points", "detail"],
+      "properties": {
+        "signal": { "type": "string", "example": "MATH_VIOLATION" },
+        "points": { "type": "number", "example": 40.0 },
+        "detail": { "type": "string", "example": "Discrepancy detected in bank statement running balance calculation" }
+      }
+    },
     "FontOutlier": {
       "type": "object",
       "required": ["page", "font_name", "font_size", "bbox", "text"],
@@ -636,6 +645,24 @@
           "200": {
             "description": "Liveness analysis report.",
             "schema": { "$ref": "#/definitions/LivenessReport" }
+          }
+        }
+      },
+      {
+        "path": "/internal/analyze/id",
+        "method": "POST",
+        "summary": "Internal microservice endpoint called strictly by Rust Gateway to perform ELA and metadata tampering checks on borrower ID card.",
+        "request_body": {
+          "content_type": "multipart/form-data",
+          "form_fields": {
+            "file": { "type": "file", "format": "image/png", "required": true },
+            "case_id": { "type": "string", "format": "uuid", "required": true }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "ID card forgery analysis report.",
+            "schema": { "$ref": "#/definitions/IdMaskingReport" }
           }
         }
       }
