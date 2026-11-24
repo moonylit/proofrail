@@ -10,6 +10,8 @@ import fitz  # PyMuPDF
 from PIL import Image, ImageDraw, ImageFont
 
 from services.forensics.engines.balance_trap import audit_running_balance
+from services.forensics.engines.cashflow_graph import analyze_cashflow_graph
+from services.forensics.engines.identity_match import extract_account_holder_from_pdf
 
 SUSPICIOUS_PRODUCERS = [
     "photoshop",
@@ -311,6 +313,10 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
 
     annotated_png_data_url = render_annotated_page_png(doc, target_page, flagged_bboxes, dpi=150)
 
+    # Cross-document identity & circular cashflow analysis
+    account_holder_name = extract_account_holder_from_pdf(pdf_bytes)
+    cashflow_analysis = analyze_cashflow_graph(math_result.get("balance_rows", []))
+
     # Calculate risk score (0 - 100)
     risk_score = 0.0
     reasons: List[str] = []
@@ -337,6 +343,13 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
         risk_score += 45.0
         reasons.append(f"Whiteout / hidden text layer detected covering numeric values ({len(whiteout_bboxes)} layers)")
 
+    if cashflow_analysis["verdict"] == "CIRCULAR_FRAUD":
+        risk_score += 45.0
+        reasons.extend(cashflow_analysis.get("reasons", []))
+    elif cashflow_analysis["verdict"] == "SUSPICIOUS":
+        risk_score += 25.0
+        reasons.extend(cashflow_analysis.get("reasons", []))
+
     risk_score = min(round(risk_score, 1), 100.0)
 
     # Determine verdict
@@ -345,12 +358,13 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
         or len(font_outliers) > 0
         or inc_result["incremental_edits_detected"]
         or whiteout_detected
+        or cashflow_analysis["verdict"] == "CIRCULAR_FRAUD"
     )
 
     if risk_score >= 60.0 or has_tampering:
         verdict = "BLOCK"
         tampering_detected = True
-    elif risk_score >= 20.0 or not meta_result["passed"]:
+    elif risk_score >= 20.0 or not meta_result["passed"] or cashflow_analysis["verdict"] == "SUSPICIOUS":
         verdict = "FLAG"
         tampering_detected = True
     else:
@@ -375,4 +389,6 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
         "incremental_edits_detected": inc_result["incremental_edits_detected"],
         "eof_count": inc_result["eof_count"],
         "whiteout_detected": whiteout_detected,
+        "account_holder_name": account_holder_name,
+        "cashflow_analysis": cashflow_analysis,
     }

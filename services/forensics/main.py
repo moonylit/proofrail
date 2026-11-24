@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from services.forensics.engines.id_forensics import analyze_id_document
+from services.forensics.engines.identity_match import analyze_cross_document_identity
 from services.forensics.engines.liveness import verify_color_flash_liveness
 from services.forensics.engines.pdf_xray import analyze_pdf_document
 
@@ -227,3 +228,30 @@ async def analyze_liveness_endpoint(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Failed to process liveness verification: {str(e)}",
         )
+
+
+class CrossDocRequest(BaseModel):
+    declared_borrower_name: Optional[str] = None
+    pdf_account_holder: Optional[str] = None
+    id_holder_name: Optional[str] = None
+
+
+@app.post("/internal/analyze/cross-doc")
+async def analyze_cross_doc_endpoint(payload: CrossDocRequest):
+    """
+    Evaluate cross-document identity consistency between loan application,
+    bank statement account holder, and identity card.
+    """
+    try:
+        report = analyze_cross_document_identity(
+            declared_borrower_name=payload.declared_borrower_name,
+            pdf_account_holder=payload.pdf_account_holder,
+            id_holder_name=payload.id_holder_name,
+        )
+        return report
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Failed to evaluate cross-document identity consistency: {str(e)}",
+        )
+
