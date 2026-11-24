@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../config/api_config.dart';
 import '../models/case_models.dart';
+import '../models/governance_models.dart';
 
 class GatewayClient {
   GatewayClient({http.Client? httpClient, ApiConfig? config})
@@ -193,6 +194,238 @@ class GatewayClient {
 
     final data = jsonDecode(res.body) as Map<String, dynamic>;
     return VerifyTrustTokenResponse.fromJson(data);
+  }
+
+  Future<RescoreCaseResponse> rescoreCase(String caseId,
+      {String? policyId}) async {
+    final url = Uri.parse('$_baseUrl/api/v1/cases/$caseId/rescore');
+    final body = jsonEncode({
+      if (policyId != null && policyId.isNotEmpty) 'policy_id': policyId,
+    });
+
+    final res = await _httpClient.post(
+      url,
+      headers: {'Content-Type': 'application/json'},
+      body: body,
+    ).timeout(const Duration(seconds: 15));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to rescore case: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return RescoreCaseResponse.fromJson(data);
+  }
+
+  Future<ChainVerificationResult> verifyAuditChain() async {
+    final url = Uri.parse('$_baseUrl/api/v1/audit/verify-chain');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to verify audit chain: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return ChainVerificationResult.fromJson(data);
+  }
+
+  Future<CaseAuditResponse> getCaseAuditLedger(String caseId) async {
+    final url = Uri.parse('$_baseUrl/api/v1/audit/cases/$caseId');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch case audit ledger: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return CaseAuditResponse.fromJson(data);
+  }
+
+  Future<JwksResponse> getJwks() async {
+    final url = Uri.parse('$_baseUrl/.well-known/jwks.json');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 8));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch JWKS: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return JwksResponse.fromJson(data);
+  }
+
+  Future<RevokeTokenResponse> revokeToken(
+    String tokenId, {
+    required String caseId,
+    required String reason,
+    String revokedBy = 'compliance_officer',
+  }) async {
+    final url = Uri.parse('$_baseUrl/api/v1/trust/revoke');
+    final body = jsonEncode({
+      'token_id': tokenId,
+      'case_id': caseId,
+      'reason': reason,
+      'revoked_by': revokedBy,
+    });
+
+    final res = await _httpClient.post(
+      url,
+      headers: {'Content-Type': 'application/json'},
+      body: body,
+    ).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to revoke token: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return RevokeTokenResponse.fromJson(data);
+  }
+
+  Future<List<RevocationRecord>> getRevocations() async {
+    final url = Uri.parse('$_baseUrl/api/v1/trust/revocations');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch revocations: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = data['revocations'] as List<dynamic>? ?? [];
+    return list
+        .map((e) => RevocationRecord.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<ListPoliciesResponse> getPolicies() async {
+    final url = Uri.parse('$_baseUrl/api/v1/policies');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch policies: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return ListPoliciesResponse.fromJson(data);
+  }
+
+  Future<UnderwritingPolicy> activatePolicy(String policyId) async {
+    final url = Uri.parse('$_baseUrl/api/v1/policies/$policyId/activate');
+    final res = await _httpClient.post(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to activate policy: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return UnderwritingPolicy.fromJson(data);
+  }
+
+  Future<UnderwritingPolicy> createPolicy(Map<String, dynamic> policyData) async {
+    final url = Uri.parse('$_baseUrl/api/v1/policies');
+    final res = await _httpClient.post(
+      url,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(policyData),
+    ).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw Exception(
+          'Failed to create policy: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return UnderwritingPolicy.fromJson(data);
+  }
+
+  Future<List<WebhookEndpoint>> getWebhooks() async {
+    final url = Uri.parse('$_baseUrl/api/v1/webhooks');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch webhooks: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = data['endpoints'] as List<dynamic>? ?? [];
+    return list
+        .map((e) => WebhookEndpoint.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<WebhookEndpoint> createWebhook({
+    required String url,
+    List<String> events = const ['*'],
+    String? secret,
+  }) async {
+    final endpointUrl = Uri.parse('$_baseUrl/api/v1/webhooks');
+    final body = jsonEncode({
+      'url': url,
+      'events': events,
+      if (secret != null && secret.isNotEmpty) 'secret': secret,
+    });
+
+    final res = await _httpClient.post(
+      endpointUrl,
+      headers: {'Content-Type': 'application/json'},
+      body: body,
+    ).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 201 && res.statusCode != 200) {
+      throw Exception(
+          'Failed to create webhook: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return WebhookEndpoint.fromJson(data);
+  }
+
+  Future<bool> deleteWebhook(String webhookId) async {
+    final url = Uri.parse('$_baseUrl/api/v1/webhooks/$webhookId');
+    final res = await _httpClient.delete(url).timeout(const Duration(seconds: 8));
+
+    if (res.statusCode != 200 && res.statusCode != 204) {
+      throw Exception(
+          'Failed to delete webhook: HTTP ${res.statusCode} ${res.body}');
+    }
+    return true;
+  }
+
+  Future<WebhookDelivery> testWebhook(String webhookId) async {
+    final url = Uri.parse('$_baseUrl/api/v1/webhooks/$webhookId/test');
+    final res = await _httpClient.post(url).timeout(const Duration(seconds: 12));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to test webhook: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return WebhookDelivery.fromJson(data);
+  }
+
+  Future<List<WebhookDelivery>> getWebhookDeliveries({int limit = 50}) async {
+    final url = Uri.parse('$_baseUrl/api/v1/webhooks/deliveries?limit=$limit');
+    final res = await _httpClient.get(url).timeout(const Duration(seconds: 10));
+
+    if (res.statusCode != 200) {
+      throw Exception(
+          'Failed to fetch webhook deliveries: HTTP ${res.statusCode} ${res.body}');
+    }
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final list = data['deliveries'] as List<dynamic>? ?? [];
+    return list
+        .map((e) => WebhookDelivery.fromJson(e as Map<String, dynamic>))
+        .toList();
   }
 
   Stream<WebSocketMessage> subscribeLenderFeed() {
