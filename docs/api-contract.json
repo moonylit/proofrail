@@ -279,9 +279,12 @@
           "required": ["alg", "typ"],
           "properties": {
             "alg": { "type": "string", "enum": ["Ed25519"] },
-            "typ": { "type": "string", "enum": ["PROOFRAIL-ATT"] }
+            "typ": { "type": "string", "enum": ["PROOFRAIL-ATT"] },
+            "kid": { "type": ["string", "null"] }
           }
         },
+        "token_id": { "type": ["string", "null"], "format": "uuid" },
+        "key_id": { "type": ["string", "null"] },
         "payload": {
           "type": "object",
           "required": [
@@ -295,6 +298,8 @@
             "data_hashes"
           ],
           "properties": {
+            "token_id": { "type": ["string", "null"], "format": "uuid" },
+            "key_id": { "type": ["string", "null"] },
             "issuer": { "type": "string", "example": "ProofRail-Gateway-v1" },
             "case_id": { "type": "string", "format": "uuid" },
             "borrower_id": { "type": "string", "example": "BOR-84920" },
@@ -359,6 +364,102 @@
           "description": "Ed25519 public key of the issuing gateway instance (hex encoded)",
           "example": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
         }
+      }
+    },
+    "JwkKey": {
+      "type": "object",
+      "required": ["kty", "crv", "use", "alg", "kid", "x"],
+      "properties": {
+        "kty": { "type": "string", "example": "OKP" },
+        "crv": { "type": "string", "example": "Ed25519" },
+        "use": { "type": "string", "example": "sig" },
+        "alg": { "type": "string", "example": "EdDSA" },
+        "kid": { "type": "string", "example": "proofrail-ed25519-d75a980182b10ab7" },
+        "x": { "type": "string", "description": "URL-safe Base64 without padding of 32-byte Ed25519 public key" }
+      }
+    },
+    "JwksResponse": {
+      "type": "object",
+      "required": ["keys"],
+      "properties": {
+        "keys": { "type": "array", "items": { "$ref": "#/definitions/JwkKey" } }
+      }
+    },
+    "AuditLedgerEntry": {
+      "type": "object",
+      "required": ["seq_id", "case_id", "event_type", "actor", "payload_json", "created_at", "prev_hash", "entry_hash"],
+      "properties": {
+        "seq_id": { "type": "integer", "example": 1 },
+        "case_id": { "type": "string", "format": "uuid" },
+        "event_type": { "type": "string", "example": "CASE_CREATED" },
+        "actor": { "type": "string", "example": "lender" },
+        "payload_json": { "type": "string" },
+        "payload": { "type": "object" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "prev_hash": { "type": "string", "example": "GENESIS" },
+        "entry_hash": { "type": "string", "example": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
+      }
+    },
+    "ChainVerificationResult": {
+      "type": "object",
+      "required": ["valid", "total_entries", "head_hash"],
+      "properties": {
+        "valid": { "type": "boolean" },
+        "total_entries": { "type": "integer" },
+        "head_hash": { "type": "string" },
+        "broken_at_seq": { "type": ["integer", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "CaseAuditResponse": {
+      "type": "object",
+      "required": ["case_id", "chain_valid", "total_entries", "entries"],
+      "properties": {
+        "case_id": { "type": "string", "format": "uuid" },
+        "chain_valid": { "type": "boolean" },
+        "total_entries": { "type": "integer" },
+        "entries": { "type": "array", "items": { "$ref": "#/definitions/AuditLedgerEntry" } }
+      }
+    },
+    "RevokeTokenRequest": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": {
+        "case_id": { "type": ["string", "null"], "format": "uuid" },
+        "token_id": { "type": ["string", "null"] },
+        "reason": { "type": "string" },
+        "actor": { "type": ["string", "null"] }
+      }
+    },
+    "RevocationRecord": {
+      "type": "object",
+      "required": ["token_id", "case_id", "reason", "revoked_at", "revoked_by"],
+      "properties": {
+        "token_id": { "type": "string" },
+        "case_id": { "type": "string", "format": "uuid" },
+        "reason": { "type": "string" },
+        "revoked_at": { "type": "string", "format": "date-time" },
+        "revoked_by": { "type": "string" }
+      }
+    },
+    "RevokeTokenResponse": {
+      "type": "object",
+      "required": ["success", "message", "token_id", "case_id", "reason", "revoked_at"],
+      "properties": {
+        "success": { "type": "boolean" },
+        "message": { "type": "string" },
+        "token_id": { "type": "string" },
+        "case_id": { "type": "string", "format": "uuid" },
+        "reason": { "type": "string" },
+        "revoked_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ListRevocationsResponse": {
+      "type": "object",
+      "required": ["revocations", "total"],
+      "properties": {
+        "revocations": { "type": "array", "items": { "$ref": "#/definitions/RevocationRecord" } },
+        "total": { "type": "integer" }
       }
     },
     "Case": {
@@ -650,13 +751,78 @@
                 ],
                 "properties": {
                   "is_valid": { "type": "boolean" },
+                  "valid": { "type": "boolean" },
                   "issuer": { "type": "string" },
                   "case_id": { "type": "string", "format": "uuid" },
                   "verdict": { "$ref": "#/definitions/RiskVerdict" },
                   "signed_at": { "type": "string", "format": "date-time" },
-                  "verification_notes": { "type": "string" }
+                  "verification_notes": { "type": "string" },
+                  "token_id": { "type": ["string", "null"] },
+                  "key_id": { "type": ["string", "null"] },
+                  "revoked": { "type": "boolean" },
+                  "revocation_reason": { "type": ["string", "null"] },
+                  "revoked_at": { "type": ["string", "null"] }
                 }
               }
+            }
+          }
+        },
+        {
+          "path": "/.well-known/jwks.json",
+          "method": "GET",
+          "summary": "Standard RFC 8037 JSON Web Key Set discovery endpoint for public Ed25519 verification keys.",
+          "responses": {
+            "200": {
+              "description": "JWKS object containing Ed25519 public keys.",
+              "schema": { "$ref": "#/definitions/JwksResponse" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/trust/revoke",
+          "method": "POST",
+          "summary": "Revoke an issued Ed25519 Trust Token and append a revocation record to the hash-chained audit ledger.",
+          "request_body": {
+            "content_type": "application/json",
+            "schema": { "$ref": "#/definitions/RevokeTokenRequest" }
+          },
+          "responses": {
+            "200": {
+              "description": "Token successfully revoked.",
+              "schema": { "$ref": "#/definitions/RevokeTokenResponse" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/trust/revocations",
+          "method": "GET",
+          "summary": "List all revoked trust tokens in the registry.",
+          "responses": {
+            "200": {
+              "description": "List of revocation records.",
+              "schema": { "$ref": "#/definitions/ListRevocationsResponse" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/audit/verify-chain",
+          "method": "GET",
+          "summary": "Verify the continuous cryptographic integrity of the entire hash-chained audit ledger.",
+          "responses": {
+            "200": {
+              "description": "Audit chain verification scorecard.",
+              "schema": { "$ref": "#/definitions/ChainVerificationResult" }
+            }
+          }
+        },
+        {
+          "path": "/api/v1/audit/cases/{id}",
+          "method": "GET",
+          "summary": "Retrieve the ordered hash-chained audit ledger entries for a specific case.",
+          "responses": {
+            "200": {
+              "description": "Ordered case audit ledger entries.",
+              "schema": { "$ref": "#/definitions/CaseAuditResponse" }
             }
           }
         }

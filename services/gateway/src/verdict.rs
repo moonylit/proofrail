@@ -293,6 +293,8 @@ pub fn create_trust_token_payload(
         .unwrap_or_else(|| default_hash.clone());
 
     TrustTokenPayload {
+        token_id: None,
+        key_id: None,
         issuer: "ProofRail-Gateway-v1".to_string(),
         case_id: case_id.to_string(),
         borrower_id: borrower_id.to_string(),
