@@ -1,0 +1,325 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use axum::{
+    extract::{Path as AxumPath, Query, State},
+    http::StatusCode,
+    Json,
+};
+use base64::Engine;
+use chrono::{Duration, Utc};
+use reqwest::multipart::{Form, Part};
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::{
+    crypto::CryptoService,
+    db,
+    models::*,
+    verdict,
+    ws::WsHub,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: sqlx::SqlitePool,
+    pub crypto: Arc<CryptoService>,
+    pub ws: Arc<WsHub>,
+    pub http_client: reqwest::Client,
+    pub forensics_url: String,
+    pub gateway_url: String,
+    pub upload_dir: PathBuf,
+}
+
+impl axum::extract::FromRef<AppState> for Arc<WsHub> {
+    fn from_ref(state: &AppState) -> Self {
+        state.ws.clone()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct SampleQuery {
+    pub mode: Option<String>,
+}
+
+pub async fn create_case(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateCaseRequest>,
+) -> Result<(StatusCode, Json<Case>), (StatusCode, Json<serde_json::Value>)> {
+    let case_id = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    let created_at = now.to_rfc3339();
+    let expires_at = (now + Duration::hours(24)).to_rfc3339();
+
+    let qr_payload = QrPayload {
+        gateway_url: state.gateway_url.clone(),
+        case_id: case_id.clone(),
+        flash_challenge: vec![
+            "#00FF00".to_string(),
+            "#0066FF".to_string(),
+            "#FF00AA".to_string(),
+        ],
+        expires_at,
+    };
+
+    let case = Case {
+        id: case_id.clone(),
+        borrower_id: payload.borrower_id,
+        borrower_name: payload.borrower_name,
+        requested_amount: payload.requested_amount,
+        created_at,
+        status: CaseStatus::Pending,
+        verdict: None,
+        composite_score: None,
+        final_decision: None,
+        decision_reason: None,
+        decision_timestamp: None,
+        qr_payload,
+        pdf_report: None,
+        liveness_report: None,
+        id_report: None,
+        trust_token: None,
+    };
+
+    db::insert_case(&state.db, &case)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    state.ws.broadcast(
+        WebSocketEventType::CaseCreated,
+        &case.id,
+        serde_json::to_value(&case).unwrap_or(serde_json::Value::Null),
+    );
+
+    Ok((StatusCode::CREATED, Json(case)))
+}
+
+pub async fn list_cases(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<ListCasesResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let limit = query.limit.unwrap_or(50);
+    let cases = db::list_cases(&state.db, query.status.as_deref(), limit)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let total = cases.len();
+    Ok(Json(ListCasesResponse { cases, total }))
+}
+
+pub async fn get_case_by_id(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+) -> Result<Json<Case>, (StatusCode, Json<serde_json::Value>)> {
+    let case_opt = db::get_case(&state.db, &case_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    match case_opt {
+        Some(case) => Ok(Json(case)),
+        None => Err((StatusCode::NOT_FOUND, Json(json!({"error": "Case not found"})))),
+    }
+}
+
+pub async fn record_decision(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+    Json(payload): Json<DecisionRequest>,
+) -> Result<Json<Case>, (StatusCode, Json<serde_json::Value>)> {
+    let case_exists = db::get_case(&state.db, &case_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    if case_exists.is_none() {
+        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "Case not found"}))));
+    }
+
+    db::record_lender_decision(&state.db, &case_id, payload.decision, payload.reason.as_deref())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let updated_case = db::get_case(&state.db, &case_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
+        .unwrap();
+
+    state.ws.broadcast(
+        WebSocketEventType::LenderDecision,
+        &case_id,
+        json!({
+            "decision": payload.decision,
+            "reason": payload.reason,
+            "decision_timestamp": updated_case.decision_timestamp,
+        }),
+    );
+
+    Ok(Json(updated_case))
+}
+
+pub async fn load_sample(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+    Query(query): Query<SampleQuery>,
+    body_opt: Option<Json<LoadSampleRequest>>,
+) -> Result<Json<LoadSampleResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let case_opt = db::get_case(&state.db, &case_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let existing_case = match case_opt {
+        Some(c) => c,
+        None => return Err((StatusCode::NOT_FOUND, Json(json!({"error": "Case not found"})))),
+    };
+
+    let sample_type = if let Some(Json(body)) = body_opt {
+        body.sample_type.to_lowercase()
+    } else if let Some(m) = query.mode {
+        m.to_lowercase()
+    } else {
+        "clean".to_string()
+    };
+
+    let filename = if sample_type.contains("tamper") {
+        "tampered_statement.pdf"
+    } else {
+        "clean_statement.pdf"
+    };
+
+    // Locate PDF file robustly
+    let candidate_paths = [
+        PathBuf::from(format!("services/forensics/fixtures/generated/{}", filename)),
+        PathBuf::from(format!("../../services/forensics/fixtures/generated/{}", filename)),
+        PathBuf::from(format!("../forensics/fixtures/generated/{}", filename)),
+    ];
+
+    let mut pdf_bytes = None;
+    for p in &candidate_paths {
+        if let Ok(bytes) = fs::read(p) {
+            pdf_bytes = Some(bytes);
+            break;
+        }
+    }
+
+    let bytes = match pdf_bytes {
+        Some(b) => b,
+        None => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": format!("Sample file {} not found in fixtures", filename)})),
+            ));
+        }
+    };
+
+    // Forward to Python worker
+    let worker_url = format!("{}/internal/analyze/pdf", state.forensics_url);
+    let part = Part::bytes(bytes.clone())
+        .file_name(filename.to_string())
+        .mime_str("application/pdf")
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let form = Form::new()
+        .text("case_id", case_id.clone())
+        .part("file", part);
+
+    let res = state
+        .http_client
+        .post(&worker_url)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("Python forensics worker error: {}", e)}))))?;
+
+    if !res.status().is_success() {
+        let err_text = res.text().await.unwrap_or_default();
+        return Err((StatusCode::BAD_GATEWAY, Json(json!({"error": format!("Worker returned error: {}", err_text)}))));
+    }
+
+    let mut report: ForensicPdfReport = res
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("Failed to parse report: {}", e)}))))?;
+
+    // If annotated_pages has base64 data url, decode and write to disk
+    if let Some(first_page) = report.annotated_pages.first() {
+        if first_page.starts_with("data:image/png;base64,") {
+            let base64_str = first_page.trim_start_matches("data:image/png;base64,");
+            if let Ok(img_bytes) = base64::engine::general_purpose::STANDARD.decode(base64_str) {
+                let img_filename = format!("annotated_{}_page_1.png", case_id);
+                let img_path = state.upload_dir.join(&img_filename);
+                let _ = fs::write(img_path, img_bytes);
+                let static_url = format!("/static/{}", img_filename);
+                report.annotated_pages.push(static_url);
+            }
+        }
+    }
+
+    // Save PDF report to DB
+    let report_val = serde_json::to_value(&report)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    db::save_forensic_report(&state.db, &case_id, "PDF", &report_val)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    // Compute composite verdict and sign trust token
+    let token_payload = verdict::create_trust_token_payload(
+        &case_id,
+        &existing_case.borrower_id,
+        Some(&report),
+        existing_case.liveness_report.as_ref(),
+        existing_case.id_report.as_ref(),
+    );
+
+    let token = state
+        .crypto
+        .sign_trust_token(token_payload.clone())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("Failed to sign token: {}", e)}))))?;
+
+    db::save_trust_token(&state.db, &case_id, &token)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    db::update_case_verdict(
+        &state.db,
+        &case_id,
+        CaseStatus::VerdictReady,
+        token_payload.verdict,
+        token_payload.composite_score,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    // Broadcast events
+    state.ws.broadcast(
+        WebSocketEventType::PdfAnalyzed,
+        &case_id,
+        report_val,
+    );
+
+    state.ws.broadcast(
+        WebSocketEventType::VerdictIssued,
+        &case_id,
+        json!({
+            "verdict": token.payload.verdict,
+            "composite_score": token.payload.composite_score,
+            "trust_token": token,
+        }),
+    );
+
+    let updated_case = db::get_case(&state.db, &case_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
+        .unwrap();
+
+    Ok(Json(LoadSampleResponse {
+        message: "Sample loaded and analyzed successfully.".to_string(),
+        case: updated_case,
+    }))
+}
