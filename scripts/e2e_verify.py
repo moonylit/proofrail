@@ -607,6 +607,126 @@ class E2EVerifier:
         log_info(f"Cross-document identity match rejected: 'Vikram Mehta' vs '{rep_m.get('account_holder_name')}'")
 
     # =========================================================================
+    # Phase H: Hash-Chained Audit Ledger, JWKS Discovery & Revocation Registry
+    # =========================================================================
+    def test_ledger_jwks_and_revocation_flow(self):
+        log_header("Stage 8: Hash-Chained Audit Ledger, JWKS Discovery & Revocation Registry")
+
+        # 1. Standard RFC 8037 JWKS Public Key Discovery
+        log_substep("8.1", "Discover active Ed25519 public key via standard JWKS endpoint")
+        res_jwks = self.client.get(f"{self.gateway_url}/.well-known/jwks.json")
+        self.assert_true(res_jwks.status_code == 200, "GET /.well-known/jwks.json HTTP 200")
+        jwks_data = res_jwks.json()
+        self.assert_true("keys" in jwks_data and len(jwks_data["keys"]) >= 1, "JWKS contains keys array with active key")
+        key = jwks_data["keys"][0]
+        self.assert_true(key.get("kty") == "OKP", "JWK Key Type: OKP (Octet Key Pair)")
+        self.assert_true(key.get("crv") == "Ed25519", "JWK Curve: Ed25519")
+        self.assert_true(key.get("use") == "sig", "JWK Use: sig")
+        self.assert_true(key.get("alg") == "EdDSA", "JWK Algorithm: EdDSA")
+        self.assert_true(key.get("kid", "").startswith("proofrail-ed25519-"), f"JWK Key ID format: {key.get('kid')}")
+        self.assert_true(len(key.get("x", "")) >= 40, "JWK contains base64url-encoded public key coordinate 'x'")
+        log_info(f"Discovered active verification key ID: {key.get('kid')}")
+
+        # 2. Audit Ledger Hash Chain Verification
+        log_substep("8.2", "Verify continuous cryptographic integrity of full hash-chained audit ledger")
+        res_audit = self.client.get(f"{self.gateway_url}/api/v1/audit/verify-chain")
+        self.assert_true(res_audit.status_code == 200, "GET /api/v1/audit/verify-chain HTTP 200")
+        audit_data = res_audit.json()
+        self.assert_true(audit_data.get("valid") is True, "Audit ledger chain validity: TRUE")
+        self.assert_true(audit_data.get("total_entries", 0) >= 5, f"Audit ledger total entries: {audit_data.get('total_entries')}")
+        self.assert_true(audit_data.get("broken_at_seq") is None, "Broken sequence pointer: None (0 chain breaks)")
+        self.assert_true(len(audit_data.get("head_hash", "")) == 64, f"Head hash SHA-256: {audit_data.get('head_hash')}")
+        log_info(f"Ledger integrity verified across {audit_data.get('total_entries')} entries. Head: {audit_data.get('head_hash')[:16]}...")
+
+        # 3. Case-Specific Audit Trail
+        log_substep("8.3", "Inspect case-specific audit ledger trail with ordered lifecycle events")
+        res_create = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-AUDIT-01", "borrower_name": "Rohan Mehta", "requested_amount": 100000.0},
+        )
+        self.assert_true(res_create.status_code == 201, "POST /cases HTTP 201 Created")
+        audit_case_id = res_create.json()["id"]
+
+        # Load clean sample to trigger PDF_ANALYZED, TRUST_TOKEN_ISSUED
+        res_sample = self.client.post(f"{self.gateway_url}/cases/{audit_case_id}/load-sample?mode=clean")
+        self.assert_true(res_sample.status_code == 200, "POST /cases/:id/load-sample HTTP 200")
+
+        # Record decision to trigger LENDER_DECISION
+        res_dec = self.client.post(
+            f"{self.gateway_url}/cases/{audit_case_id}/decision",
+            json={"decision": "APPROVE", "reason": "Verified pristine borrower"},
+        )
+        self.assert_true(res_dec.status_code == 200, "POST /cases/:id/decision HTTP 200")
+
+        res_trail = self.client.get(f"{self.gateway_url}/api/v1/audit/cases/{audit_case_id}")
+        self.assert_true(res_trail.status_code == 200, "GET /api/v1/audit/cases/:id HTTP 200")
+        trail_data = res_trail.json()
+        self.assert_true(trail_data.get("chain_valid") is True, "Case audit chain validity: TRUE")
+        entries = trail_data.get("entries", [])
+        self.assert_true(len(entries) >= 3, f"Case audit entries recorded: {len(entries)}")
+        event_types = [e.get("event_type") for e in entries]
+        log_info(f"Recorded Case Audit Events: {event_types}")
+        self.assert_true("CASE_CREATED" in event_types, "Lifecycle event CASE_CREATED present in ledger")
+        self.assert_true("PDF_ANALYZED" in event_types, "Lifecycle event PDF_ANALYZED present in ledger")
+        self.assert_true("TRUST_TOKEN_ISSUED" in event_types, "Lifecycle event TRUST_TOKEN_ISSUED present in ledger")
+        self.assert_true("LENDER_DECISION" in event_types, "Lifecycle event LENDER_DECISION present in ledger")
+
+        # 4. Trust Token Revocation & Re-Verification
+        log_substep("8.4", "Revoke Ed25519 trust token and verify immediate rejection at verification gateway")
+        case_obj = res_sample.json()["case"]
+        token_obj = case_obj["trust_token"]
+        token_id = token_obj.get("token_id")
+        self.assert_true(token_id is not None, f"Trust token contains unique token_id: {token_id}")
+
+        # Initial verify before revocation: should pass
+        res_verify_pre = self.client.post(
+            f"{self.gateway_url}/api/v1/trust/verify",
+            json={"trust_token": token_obj},
+        )
+        self.assert_true(res_verify_pre.status_code == 200, "POST /api/v1/trust/verify HTTP 200")
+        self.assert_true(res_verify_pre.json().get("valid") is True, "Pre-revocation verification status: VALID")
+        self.assert_true(res_verify_pre.json().get("revoked") is False, "Pre-revocation revoked flag: FALSE")
+
+        # Revoke the token
+        res_revoke = self.client.post(
+            f"{self.gateway_url}/api/v1/trust/revoke",
+            json={
+                "case_id": audit_case_id,
+                "token_id": token_id,
+                "reason": "Post-disbursal synthetic identity syndicate investigation",
+                "actor": "senior_risk_officer",
+            },
+        )
+        self.assert_true(res_revoke.status_code == 200, "POST /api/v1/trust/revoke HTTP 200")
+        rev_data = res_revoke.json()
+        self.assert_true(rev_data.get("success") is True, "Revocation registry response success: TRUE")
+        self.assert_true(rev_data.get("token_id") == token_id, "Revocation record matches target token_id")
+
+        # Post-revocation verify: signature is mathematically intact, but token is REVOKED
+        res_verify_post = self.client.post(
+            f"{self.gateway_url}/api/v1/trust/verify",
+            json={"trust_token": token_obj},
+        )
+        self.assert_true(res_verify_post.status_code == 200, "POST /api/v1/trust/verify HTTP 200")
+        post_data = res_verify_post.json()
+        self.assert_true(post_data.get("valid") is False, "Post-revocation verification status: INVALID (REJECTED)")
+        self.assert_true(post_data.get("revoked") is True, "Post-revocation revoked flag: TRUE")
+        self.assert_true(
+            "Post-disbursal synthetic identity" in post_data.get("revocation_reason", ""),
+            f"Revocation reason detailed in response: {post_data.get('revocation_reason')}",
+        )
+        self.assert_true(
+            post_data.get("verification_notes", "").startswith("REVOKED:"),
+            f"Verification notes clarify revocation: {post_data.get('verification_notes')}",
+        )
+        log_info(f"Trust Token {token_id} rejected after revocation: {post_data.get('verification_notes')}")
+
+        # Verify revocation appended to audit chain
+        res_chain_post = self.client.get(f"{self.gateway_url}/api/v1/audit/verify-chain")
+        self.assert_true(res_chain_post.status_code == 200, "GET /api/v1/audit/verify-chain HTTP 200")
+        self.assert_true(res_chain_post.json().get("valid") is True, "Audit chain remains cryptographically sound after revocation: TRUE")
+
+    # =========================================================================
     # Phase G: Queue Listing & Filtering Verification
     # =========================================================================
     def test_cases_queue(self):
@@ -713,6 +833,7 @@ def main():
         verifier.test_liveness_spoof_detection()
         verifier.test_v2_forensics_and_fraud_memory_flow()
         verifier.test_cross_doc_and_cashflow_engine()
+        verifier.test_ledger_jwks_and_revocation_flow()
         verifier.test_cases_queue()
 
         total_elapsed = time.time() - start_total_time
