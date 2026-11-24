@@ -161,6 +161,37 @@ class BorrowerUnitTest {
     }
 
     @Test
+    fun testQrPayloadParserUrl() {
+        val urlWithHash = "http://192.168.1.5:4000/#/verify/abc-123"
+        val parsed1 = QrPayloadParser.parse(urlWithHash)
+        assertNotNull(parsed1)
+        assertEquals("http://192.168.1.5:4000", parsed1!!.gatewayUrl)
+        assertEquals("abc-123", parsed1.caseId)
+        assertEquals(3, parsed1.flashChallenge.size)
+
+        val urlWithPath = "http://10.176.203.34:4000/verify/case-456"
+        val parsed2 = QrPayloadParser.parse(urlWithPath)
+        assertNotNull(parsed2)
+        assertEquals("http://10.176.203.34:4000", parsed2!!.gatewayUrl)
+        assertEquals("case-456", parsed2.caseId)
+    }
+
+    @Test
+    fun testQrPayloadParserDeepLink() {
+        val deepLink1 = "proofrail://verify?gateway=http://192.168.1.5:4000&case_id=xyz-789"
+        val parsed1 = QrPayloadParser.parse(deepLink1)
+        assertNotNull(parsed1)
+        assertEquals("http://192.168.1.5:4000", parsed1!!.gatewayUrl)
+        assertEquals("xyz-789", parsed1.caseId)
+
+        val deepLink2 = "proofrail://verify/case-999?gateway=http://10.0.2.2:4000"
+        val parsed2 = QrPayloadParser.parse(deepLink2)
+        assertNotNull(parsed2)
+        assertEquals("http://10.0.2.2:4000", parsed2!!.gatewayUrl)
+        assertEquals("case-999", parsed2.caseId)
+    }
+
+    @Test
     fun testIsSensitiveIdTextMatches12DigitIds() {
         // Grouped 4-4-4
         assertTrue(OnDeviceDpdpMasker.isSensitiveIdText("1234 5678 9012"))
