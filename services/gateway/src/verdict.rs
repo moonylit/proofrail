@@ -70,6 +70,56 @@ pub fn compute_composite_verdict(
             });
             is_block = true;
         }
+
+        // Circular Cashflow & Round-Tripping (45 pts for CIRCULAR_FRAUD / 25 pts for SUSPICIOUS)
+        if let Some(cf) = &pdf.cashflow_analysis {
+            if cf.verdict == "CIRCULAR_FRAUD" {
+                score_breakdown.push(ScoreSignal {
+                    signal: "CIRCULAR_CASHFLOW_FRAUD".to_string(),
+                    points: 45.0,
+                    detail: format!(
+                        "Circular round-tripping fraud detected ({} circular transfer pairs, volume: INR {:.2}, ratio: {:.1}%)",
+                        cf.circular_transfers.len(),
+                        cf.round_trip_volume,
+                        cf.round_trip_ratio * 100.0
+                    ),
+                });
+                is_block = true;
+            } else if cf.verdict == "SUSPICIOUS" {
+                score_breakdown.push(ScoreSignal {
+                    signal: "SUSPICIOUS_CASHFLOW_ANOMALY".to_string(),
+                    points: 25.0,
+                    detail: format!(
+                        "Suspicious cashflow patterns detected (window dressing: {}, salary reversal: {})",
+                        cf.window_dressing_detected,
+                        cf.salary_reversal_detected
+                    ),
+                });
+                is_flag = true;
+            }
+        }
+
+        // Cross-Document Identity Consistency (55 pts for MISMATCH / 20 pts for PARTIAL_MISMATCH)
+        if let Some(cross_doc) = &pdf.cross_doc_consistency {
+            if cross_doc.status == "MISMATCH" {
+                score_breakdown.push(ScoreSignal {
+                    signal: "IDENTITY_MISMATCH".to_string(),
+                    points: 55.0,
+                    detail: "ACCOUNT HOLDER NAME MISMATCH BETWEEN LOAN APPLICATION AND BANK STATEMENT".to_string(),
+                });
+                is_block = true;
+            } else if cross_doc.status == "PARTIAL_MISMATCH" {
+                score_breakdown.push(ScoreSignal {
+                    signal: "IDENTITY_PARTIAL_MISMATCH".to_string(),
+                    points: 20.0,
+                    detail: format!(
+                        "Partial name overlap across application and bank statement (score: {:.1})",
+                        cross_doc.match_score
+                    ),
+                });
+                is_flag = true;
+            }
+        }
     }
 
     // 4. ID image tampering via ELA / editing software signatures (50 pts / 25 pts)
@@ -289,6 +339,9 @@ mod tests {
             whiteout_detected: None,
             repeat_submission: None,
             matched_case_ids: None,
+            account_holder_name: None,
+            cashflow_analysis: None,
+            cross_doc_consistency: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -318,6 +371,9 @@ mod tests {
             whiteout_detected: None,
             repeat_submission: None,
             matched_case_ids: None,
+            account_holder_name: None,
+            cashflow_analysis: None,
+            cross_doc_consistency: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -347,6 +403,9 @@ mod tests {
             whiteout_detected: None,
             repeat_submission: None,
             matched_case_ids: None,
+            account_holder_name: None,
+            cashflow_analysis: None,
+            cross_doc_consistency: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -376,6 +435,9 @@ mod tests {
             whiteout_detected: Some(true),
             repeat_submission: None,
             matched_case_ids: None,
+            account_holder_name: None,
+            cashflow_analysis: None,
+            cross_doc_consistency: None,
         };
 
         let id = IdMaskingReport {
@@ -423,11 +485,111 @@ mod tests {
             whiteout_detected: None,
             repeat_submission: Some(true),
             matched_case_ids: Some(vec!["case-prior-001".to_string()]),
+            account_holder_name: None,
+            cashflow_analysis: None,
+            cross_doc_consistency: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
         assert_eq!(verdict, RiskVerdict::Block);
         assert!(score >= 80.0);
         assert!(breakdown.iter().any(|s| s.signal == "DUPLICATE_CROSS_CASE_HASH"));
+    }
+
+    #[test]
+    fn test_verdict_block_on_circular_cashflow_fraud() {
+        let cashflow = CashflowAnalysis {
+            circular_transfers: vec![CircularTransfer {
+                counterparty: "ROHAN ENTERPRISES".to_string(),
+                credit_date: "2026-10-03".to_string(),
+                debit_date: "2026-10-04".to_string(),
+                credit_amount: 80000.0,
+                debit_amount: 80000.0,
+                gap_days: 1,
+                note: "Circular transfer".to_string(),
+            }],
+            window_dressing_detected: true,
+            salary_reversal_detected: false,
+            total_inflow: 250000.0,
+            total_outflow: 180000.0,
+            round_trip_volume: 80000.0,
+            round_trip_ratio: 0.32,
+            cashflow_risk_score: 65.0,
+            verdict: "CIRCULAR_FRAUD".to_string(),
+            reasons: vec!["Circular round-tripping fraud detected".to_string()],
+        };
+
+        let pdf = ForensicPdfReport {
+            case_id: "test-cf".to_string(),
+            file_name: "circular.pdf".to_string(),
+            sha256: "cf-hash".to_string(),
+            tampering_detected: true,
+            producer_check_passed: true,
+            pdf_producer: "ReportLab".to_string(),
+            font_outliers: vec![],
+            math_audit_passed: true,
+            balance_rows: vec![],
+            annotated_pages: vec![],
+            risk_score: 45.0,
+            verdict: Some("BLOCK".to_string()),
+            reasons: None,
+            incremental_edits_detected: None,
+            eof_count: None,
+            whiteout_detected: None,
+            repeat_submission: None,
+            matched_case_ids: None,
+            account_holder_name: Some("Rohan Mehta".to_string()),
+            cashflow_analysis: Some(cashflow),
+            cross_doc_consistency: None,
+        };
+
+        let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
+        assert_eq!(verdict, RiskVerdict::Block);
+        assert!(score >= 80.0);
+        let cf_signal = breakdown.iter().find(|s| s.signal == "CIRCULAR_CASHFLOW_FRAUD");
+        assert!(cf_signal.is_some());
+        assert_eq!(cf_signal.unwrap().points, 45.0);
+    }
+
+    #[test]
+    fn test_verdict_block_on_cross_doc_identity_mismatch() {
+        let cross_doc = CrossDocConsistency {
+            match_score: 15.0,
+            status: "MISMATCH".to_string(),
+            compared_sources: vec!["loan_application".to_string(), "bank_statement".to_string()],
+            reasons: vec!["Distinct first name ('vikram' vs 'rohan')".to_string()],
+        };
+
+        let pdf = ForensicPdfReport {
+            case_id: "test-id-mismatch".to_string(),
+            file_name: "clean_doc.pdf".to_string(),
+            sha256: "id-hash".to_string(),
+            tampering_detected: true,
+            producer_check_passed: true,
+            pdf_producer: "ReportLab".to_string(),
+            font_outliers: vec![],
+            math_audit_passed: true,
+            balance_rows: vec![],
+            annotated_pages: vec![],
+            risk_score: 55.0,
+            verdict: Some("BLOCK".to_string()),
+            reasons: None,
+            incremental_edits_detected: None,
+            eof_count: None,
+            whiteout_detected: None,
+            repeat_submission: None,
+            matched_case_ids: None,
+            account_holder_name: Some("Rohan Mehta".to_string()),
+            cashflow_analysis: None,
+            cross_doc_consistency: Some(cross_doc),
+        };
+
+        let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
+        assert_eq!(verdict, RiskVerdict::Block);
+        assert!(score >= 80.0);
+        let id_signal = breakdown.iter().find(|s| s.signal == "IDENTITY_MISMATCH");
+        assert!(id_signal.is_some());
+        assert_eq!(id_signal.unwrap().points, 55.0);
+        assert!(id_signal.unwrap().detail.contains("ACCOUNT HOLDER NAME MISMATCH"));
     }
 }

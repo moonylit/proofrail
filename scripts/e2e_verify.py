@@ -64,7 +64,7 @@ def ensure_fixtures_exist():
     """Ensure clean, tampered PDFs, whiteout PDFs, and dummy ID images exist and are fresh."""
     FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
     from services.forensics.fixtures.generate_samples import generate_all_fixtures
-    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id = generate_all_fixtures()
+    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id, circular_pdf = generate_all_fixtures()
     log_info(f"Verified sample fixtures at {FIXTURES_DIR}")
 
 
@@ -180,7 +180,7 @@ class E2EVerifier:
         log_substep("2.1", "Lender creates new loan KYC case")
         case_payload = {
             "borrower_id": "BOR-84920",
-            "borrower_name": "Aditya Verma",
+            "borrower_name": "Rohan Mehta",
             "requested_amount": 250000.0,
         }
         res_create = self.client.post(f"{self.gateway_url}/cases", json=case_payload)
@@ -539,15 +539,83 @@ class E2EVerifier:
         )
 
     # =========================================================================
-    # Phase F: Queue Listing & Filtering Verification
+    # Phase F: Cross-Document Identity & Circular Cashflow Engine
+    # =========================================================================
+    def test_cross_doc_and_cashflow_engine(self):
+        log_header("Stage 6: Cross-Document Identity Consistency & Circular Cashflow Engine")
+
+        # 1. Test Circular Cashflow Detection via load-sample?mode=circular
+        log_substep("6.1", "Load circular cashflow sample with valid arithmetic balance math")
+        res_create_c = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-CIRCULAR-01", "borrower_name": "Rohan Mehta", "requested_amount": 300000.0},
+        )
+        self.assert_true(res_create_c.status_code == 201, "POST /cases HTTP 201 Created")
+        case_c_id = res_create_c.json()["id"]
+
+        res_sample_c = self.client.post(f"{self.gateway_url}/cases/{case_c_id}/load-sample?mode=circular")
+        self.assert_true(res_sample_c.status_code == 200, "POST /cases/:id/load-sample?mode=circular HTTP 200")
+        case_c = res_sample_c.json()["case"]
+        pdf_rep_c = case_c["pdf_report"]
+
+        # Math is 100% valid
+        self.assert_true(pdf_rep_c["math_audit_passed"] is True, "Running balance math audit is 100% VALID (0 math errors)")
+        self.assert_true(len(pdf_rep_c["font_outliers"]) == 0, "Zero font outliers detected")
+
+        # Circular Cashflow Engine catches round-tripping
+        cf_analysis = pdf_rep_c.get("cashflow_analysis", {})
+        self.assert_true(cf_analysis.get("verdict") == "CIRCULAR_FRAUD", "Cashflow Engine flags verdict: CIRCULAR_FRAUD")
+        circular_txns = cf_analysis.get("circular_transfers", [])
+        self.assert_true(len(circular_txns) >= 2, f"Detected {len(circular_txns)} circular transfer pairs (>= 2)")
+        self.assert_true(cf_analysis.get("window_dressing_detected") is True, "Closing window-dressing spike detected")
+        self.assert_true(case_c["verdict"] == "BLOCK", "Gateway composite verdict is BLOCK due to circular cashflow fraud")
+
+        signals_c = [s.get("signal") for s in case_c.get("score_breakdown", [])]
+        self.assert_true("CIRCULAR_CASHFLOW_FRAUD" in signals_c, "Score breakdown includes CIRCULAR_CASHFLOW_FRAUD (+45 pts)")
+        log_info(f"Circular cashflow detected: {len(circular_txns)} pairs, volume: INR {cf_analysis.get('round_trip_volume', 0):,.2f}")
+
+        # 2. Test Cross-Document Identity Mismatch via direct PDF upload
+        log_substep("6.2", "Applicant 'Vikram Mehta' uploads statement belonging to 'Rohan Mehta'")
+        res_create_m = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-MISMATCH-02", "borrower_name": "Vikram Mehta", "requested_amount": 200000.0},
+        )
+        self.assert_true(res_create_m.status_code == 201, "POST /cases HTTP 201 Created")
+        case_m_id = res_create_m.json()["id"]
+
+        clean_pdf_path = FIXTURES_DIR / "clean_statement.pdf"
+        with open(clean_pdf_path, "rb") as f:
+            pdf_bytes = f.read()
+
+        res_pdf_m = self.client.post(
+            f"{self.gateway_url}/cases/{case_m_id}/bank-pdf",
+            files={"file": ("clean_statement.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assert_true(res_pdf_m.status_code == 200, "POST /cases/:id/bank-pdf HTTP 200")
+        pdf_res_m = res_pdf_m.json()
+        rep_m = pdf_res_m["report"]
+
+        # Check cross-doc consistency output
+        cross_doc = rep_m.get("cross_doc_consistency", {})
+        self.assert_true(cross_doc.get("status") == "MISMATCH", "Cross-document identity status is MISMATCH")
+        self.assert_true(pdf_res_m["verdict"] == "BLOCK", "Gateway composite verdict is BLOCK due to Identity Mismatch")
+        reasons_m = rep_m.get("reasons", [])
+        self.assert_true(
+            any("ACCOUNT HOLDER NAME MISMATCH" in r for r in reasons_m),
+            "Report reasons detail: ACCOUNT HOLDER NAME MISMATCH",
+        )
+        log_info(f"Cross-document identity match rejected: 'Vikram Mehta' vs '{rep_m.get('account_holder_name')}'")
+
+    # =========================================================================
+    # Phase G: Queue Listing & Filtering Verification
     # =========================================================================
     def test_cases_queue(self):
-        log_header("Stage 6: Lender Dashboard Queue Listing & Filtering")
+        log_header("Stage 7: Lender Dashboard Queue Listing & Filtering")
         res = self.client.get(f"{self.gateway_url}/cases?limit=20")
         self.assert_true(res.status_code == 200, "GET /cases HTTP 200")
         data = res.json()
         self.assert_true("cases" in data and "total" in data, "Response contains cases array and total count")
-        self.assert_true(data["total"] >= 4, f"Total cases recorded: {data['total']} (>= 4)")
+        self.assert_true(data["total"] >= 5, f"Total cases recorded: {data['total']} (>= 5)")
         log_info(f"Queue count: {data['total']} cases successfully tracked across lifecycle.")
 
 
@@ -644,6 +712,7 @@ def main():
         verifier.test_forgery_detection_flow()
         verifier.test_liveness_spoof_detection()
         verifier.test_v2_forensics_and_fraud_memory_flow()
+        verifier.test_cross_doc_and_cashflow_engine()
         verifier.test_cases_queue()
 
         total_elapsed = time.time() - start_total_time

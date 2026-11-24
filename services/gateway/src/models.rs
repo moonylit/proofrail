@@ -85,6 +85,53 @@ pub struct ScoreSignal {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CircularTransfer {
+    pub counterparty: String,
+    pub credit_date: String,
+    pub debit_date: String,
+    pub credit_amount: f64,
+    pub debit_amount: f64,
+    pub gap_days: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashflowAnalysis {
+    #[serde(default)]
+    pub circular_transfers: Vec<CircularTransfer>,
+    #[serde(default)]
+    pub window_dressing_detected: bool,
+    #[serde(default)]
+    pub salary_reversal_detected: bool,
+    #[serde(default)]
+    pub total_inflow: f64,
+    #[serde(default)]
+    pub total_outflow: f64,
+    #[serde(default)]
+    pub round_trip_volume: f64,
+    #[serde(default)]
+    pub round_trip_ratio: f64,
+    #[serde(default)]
+    pub cashflow_risk_score: f64,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossDocConsistency {
+    #[serde(default)]
+    pub match_score: f64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub compared_sources: Vec<String>,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForensicPdfReport {
     pub case_id: String,
     pub file_name: String,
@@ -116,6 +163,15 @@ pub struct ForensicPdfReport {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_case_ids: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_holder_name: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cashflow_analysis: Option<CashflowAnalysis>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_doc_consistency: Option<CrossDocConsistency>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -267,6 +323,9 @@ pub struct Case {
     pub liveness_report: Option<LivenessReport>,
     pub id_report: Option<IdMaskingReport>,
     pub trust_token: Option<TrustToken>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_doc_consistency: Option<CrossDocConsistency>,
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub score_breakdown: Vec<ScoreSignal>,

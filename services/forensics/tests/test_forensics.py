@@ -20,13 +20,14 @@ client = TestClient(app)
 @pytest.fixture(scope="session")
 def sample_files():
     """Ensure generated sample fixtures exist and return their paths."""
-    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id = generate_all_fixtures()
+    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id, circular_pdf = generate_all_fixtures()
     return {
         "clean_pdf": clean_pdf,
         "tampered_pdf": tampered_pdf,
         "dummy_id": dummy_id,
         "whiteout_pdf": whiteout_pdf,
         "tampered_id": tampered_id,
+        "circular_pdf": circular_pdf,
     }
 
 
@@ -107,6 +108,11 @@ def test_clean_statement_pdf_forensics(sample_files):
     assert len(report["annotated_pages"]) >= 1
     png_data_url = report["annotated_pages"][0]
     assert png_data_url.startswith("data:image/png;base64,")
+
+    assert report["account_holder_name"] == "Rohan Mehta"
+    assert "cashflow_analysis" in report
+    assert report["cashflow_analysis"]["verdict"] == "CLEAN"
+    assert len(report["cashflow_analysis"]["circular_transfers"]) == 0
 
 
 def test_tampered_statement_pdf_forensics(sample_files):
@@ -273,3 +279,75 @@ def test_color_flash_liveness_static_spoof():
     assert report["risk_score"] >= 70.0
     assert any("Static or replay attack suspected" in r for r in report["reasons"])
     assert report["motion_detected"] is False
+
+
+def test_circular_cashflow_statement_forensics(sample_files):
+    """Verify circular_cashflow_statement.pdf has 100% valid math but triggers CIRCULAR_FRAUD."""
+    circular_pdf_path = sample_files["circular_pdf"]
+    with open(circular_pdf_path, "rb") as f:
+        pdf_bytes = f.read()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-circular-case-008"},
+        files={"file": ("circular_cashflow_statement.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    # Crucial assertion: math audit is 100% clean
+    assert report["math_audit_passed"] is True
+    assert all(r["is_math_valid"] for r in report["balance_rows"])
+    assert len(report["font_outliers"]) == 0
+    assert report["producer_check_passed"] is True
+
+    # Cashflow graph flags circular round-tripping
+    cf = report["cashflow_analysis"]
+    assert cf["verdict"] == "CIRCULAR_FRAUD"
+    assert len(cf["circular_transfers"]) >= 2
+    assert cf["round_trip_volume"] >= 200000.0
+    assert cf["round_trip_ratio"] >= 0.35
+    assert report["verdict"] == "BLOCK"
+    assert report["tampering_detected"] is True
+
+
+def test_cross_document_identity_endpoint():
+    """Verify POST /internal/analyze/cross-doc accurately compares non-PII holder names."""
+    # 1. Exact match
+    res_exact = client.post(
+        "/internal/analyze/cross-doc",
+        json={"declared_borrower_name": "Rohan Mehta", "pdf_account_holder": "Rohan Mehta"},
+    )
+    assert res_exact.status_code == 200
+    d_exact = res_exact.json()
+    assert d_exact["status"] == "MATCH"
+    assert d_exact["match_score"] == 100.0
+
+    # 2. Middle initial / token subset match
+    res_middle = client.post(
+        "/internal/analyze/cross-doc",
+        json={"declared_borrower_name": "Aarav Sharma", "pdf_account_holder": "Aarav K. Sharma"},
+    )
+    assert res_middle.status_code == 200
+    d_middle = res_middle.json()
+    assert d_middle["status"] == "MATCH"
+    assert d_middle["match_score"] >= 90.0
+
+    # 3. Distinct identities (Vikram Mehta vs Rohan Mehta)
+    res_mismatch = client.post(
+        "/internal/analyze/cross-doc",
+        json={"declared_borrower_name": "Vikram Mehta", "pdf_account_holder": "Rohan Mehta"},
+    )
+    assert res_mismatch.status_code == 200
+    d_mismatch = res_mismatch.json()
+    assert d_mismatch["status"] == "MISMATCH"
+    assert d_mismatch["match_score"] <= 35.0
+
+    # 4. Insufficient data
+    res_insuf = client.post(
+        "/internal/analyze/cross-doc",
+        json={"declared_borrower_name": "Rohan Mehta"},
+    )
+    assert res_insuf.status_code == 200
+    assert res_insuf.json()["status"] == "INSUFFICIENT_DATA"
+

@@ -233,6 +233,7 @@ async fn build_full_case(
         decision_reason,
         decision_timestamp,
         qr_payload,
+        cross_doc_consistency: pdf_report.as_ref().and_then(|p| p.cross_doc_consistency.clone()),
         pdf_report,
         liveness_report,
         id_report,

@@ -153,6 +153,7 @@ mod tests {
             liveness_report: None,
             id_report: None,
             trust_token: None,
+            cross_doc_consistency: None,
             score_breakdown: vec![],
         };
 

@@ -434,16 +434,157 @@ def generate_tampered_dummy_id(sample_id_path: Path, output_path: Path) -> Path:
     return output_path
 
 
-def generate_all_fixtures() -> Tuple[Path, Path, Path, Path, Path]:
-    """Generate all five fixtures in the generated directory."""
+CIRCULAR_TRANSACTIONS_DATA = [
+    # Date, Description, Debit, Credit, Balance
+    ("2026-10-01", "OPENING BALANCE", "", "", "15,000.00"),
+    ("2026-10-02", "UPI / SWIGGY FOOD ORDER", "450.00", "", "14,550.00"),
+    ("2026-10-03", "UPI/CR/ROHAN ENTERPRISES/88412", "", "80,000.00", "94,550.00"),
+    ("2026-10-04", "IMPS/DR/ROHAN ENTERPRISES/REF901", "80,000.00", "", "14,550.00"),
+    ("2026-10-08", "BESCOM ELECTRICITY BILL", "1,280.00", "", "13,270.00"),
+    ("2026-10-10", "NEFT/CR/SELF WALLET/UTR4921", "", "75,000.00", "88,270.00"),
+    ("2026-10-12", "UPI/DR/SELF WALLET/TRANSFER", "74,500.00", "", "13,770.00"),
+    ("2026-10-15", "AIRTEL POSTPAID BILL", "799.00", "", "12,971.00"),
+    ("2026-10-18", "UPI/CR/ROHAN ENTERPRISES/9912", "", "95,000.00", "107,971.00"),
+    ("2026-10-19", "IMPS/DR/ROHAN ENTERPRISES/SETTLE", "95,000.00", "", "12,971.00"),
+    ("2026-10-25", "DINING - TOIT BREWPUB", "1,850.00", "", "11,121.00"),
+    ("2026-10-30", "IMPS/CR/TEMPORARY INFLOW/LOAN", "", "150,000.00", "161,121.00"),
+    ("2026-10-31", "QUARTERLY SAVINGS INTEREST CREDIT", "", "320.00", "161,441.00"),
+]
+
+
+def generate_circular_cashflow_statement(output_path: Path) -> Path:
+    """Generate Indian bank statement with 100% valid math but 3 circular round-trips and window-dressing."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    doc = SimpleDocTemplate(
+        str(output_path),
+        pagesize=letter,
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=36,
+        bottomMargin=36,
+    )
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+        "BankTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=16,
+        leading=20,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    subtitle_style = ParagraphStyle(
+        "BankSubtitle",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=9,
+        leading=12,
+        textColor=colors.HexColor("#475569"),
+    )
+    cell_style = ParagraphStyle(
+        "TableCell",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor("#0F172A"),
+    )
+    cell_bold = ParagraphStyle(
+        "TableCellBold",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=10,
+        textColor=colors.HexColor("#0F172A"),
+    )
+
+    elements = []
+
+    # Bank Header
+    elements.append(Paragraph("APEX NATIONAL BANK", title_style))
+    elements.append(Paragraph("Retail Banking Division - Bangalore Central Branch", subtitle_style))
+    elements.append(Paragraph("Statement Period: 01-OCT-2026 to 31-OCT-2026 | IFSC: APEX0004921", subtitle_style))
+    elements.append(Spacer(1, 10))
+
+    # Account info summary table
+    acct_data = [
+        [
+            Paragraph("<b>Account Holder:</b> Rohan Mehta", subtitle_style),
+            Paragraph("<b>Account Number:</b> 0049210088412", subtitle_style),
+        ],
+        [
+            Paragraph("<b>Address:</b> 402, Pinecrest Heights, Indiranagar, BLR", subtitle_style),
+            Paragraph("<b>Currency:</b> INR (Indian Rupee)", subtitle_style),
+        ],
+    ]
+    acct_table = Table(acct_data, colWidths=[270, 270])
+    acct_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+        ("PADDING", (0, 0), (-1, -1), 6),
+    ]))
+    elements.append(acct_table)
+    elements.append(Spacer(1, 14))
+
+    # Transactions Table
+    header_row = [
+        Paragraph("<b>Txn Date</b>", cell_bold),
+        Paragraph("<b>Transaction Description</b>", cell_bold),
+        Paragraph("<b>Debit (INR)</b>", cell_bold),
+        Paragraph("<b>Credit (INR)</b>", cell_bold),
+        Paragraph("<b>Running Balance (INR)</b>", cell_bold),
+    ]
+
+    table_rows = [header_row]
+    for row in CIRCULAR_TRANSACTIONS_DATA:
+        table_rows.append([
+            Paragraph(row[0], cell_style),
+            Paragraph(row[1], cell_style),
+            Paragraph(row[2], cell_style),
+            Paragraph(row[3], cell_style),
+            Paragraph(row[4], cell_style),
+        ])
+
+    txn_table = Table(table_rows, colWidths=[70, 220, 75, 75, 100])
+    txn_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+        ("LINEBELOW", (0, 0), (-1, 0), 1, colors.HexColor("#0F172A")),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+        ("PADDING", (0, 0), (-1, -1), 5),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (2, 0), (-1, -1), "RIGHT"),
+    ]))
+    elements.append(txn_table)
+
+    doc.build(elements)
+
+    # Standardize metadata on circular cashflow statement
+    pdf = fitz.open(output_path)
+    pdf.set_metadata({
+        "producer": "Apex Core Banking Statement Engine v4.2",
+        "creator": "Apex Banking Core",
+        "title": "Account Statement - Rohan Mehta",
+        "creationDate": "D:20261101100000Z",
+        "modDate": "D:20261101100000Z",
+    })
+    clean_bytes = pdf.tobytes()
+    pdf.close()
+    output_path.write_bytes(clean_bytes)
+    return output_path
+
+
+def generate_all_fixtures() -> Tuple[Path, Path, Path, Path, Path, Path]:
+    """Generate all six fixtures in the generated directory."""
     clean_pdf = generate_clean_statement(OUTPUT_DIR / "clean_statement.pdf")
     tampered_pdf = generate_tampered_statement(clean_pdf, OUTPUT_DIR / "tampered_statement.pdf")
     dummy_id = generate_sample_dummy_id(OUTPUT_DIR / "sample_dummy_id.png")
     whiteout_pdf = generate_whiteout_tampered_statement(clean_pdf, OUTPUT_DIR / "whiteout_tampered_statement.pdf")
     tampered_id = generate_tampered_dummy_id(dummy_id, OUTPUT_DIR / "tampered_dummy_id.png")
-    return clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id
+    circular_pdf = generate_circular_cashflow_statement(OUTPUT_DIR / "circular_cashflow_statement.pdf")
+    return clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id, circular_pdf
 
 
 if __name__ == "__main__":
-    c, t, i, w, ti = generate_all_fixtures()
-    print(f"Generated fixtures:\nClean: {c}\nTampered: {t}\nID: {i}\nWhiteout: {w}\nTampered ID: {ti}")
+    c, t, i, w, ti, cp = generate_all_fixtures()
+    print(f"Generated fixtures:\nClean: {c}\nTampered: {t}\nID: {i}\nWhiteout: {w}\nTampered ID: {ti}\nCircular: {cp}")

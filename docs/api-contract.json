@@ -125,6 +125,48 @@
         "is_math_valid": { "type": "boolean", "example": false }
       }
     },
+    "CircularTransfer": {
+      "type": "object",
+      "required": ["counterparty", "credit_date", "debit_date", "credit_amount", "debit_amount", "gap_days", "note"],
+      "properties": {
+        "counterparty": { "type": "string", "example": "ROHAN ENTERPRISES" },
+        "credit_date": { "type": "string", "example": "2026-10-03" },
+        "debit_date": { "type": "string", "example": "2026-10-04" },
+        "credit_amount": { "type": "number", "example": 80000.0 },
+        "debit_amount": { "type": "number", "example": 80000.0 },
+        "gap_days": { "type": "integer", "example": 1 },
+        "note": { "type": "string", "example": "Inflow of INR 80,000.00 returned via INR 80,000.00 within 1 day(s)" }
+      }
+    },
+    "CashflowAnalysis": {
+      "type": "object",
+      "required": ["circular_transfers", "window_dressing_detected", "salary_reversal_detected", "total_inflow", "total_outflow", "round_trip_volume", "round_trip_ratio", "cashflow_risk_score", "verdict", "reasons"],
+      "properties": {
+        "circular_transfers": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/CircularTransfer" }
+        },
+        "window_dressing_detected": { "type": "boolean" },
+        "salary_reversal_detected": { "type": "boolean" },
+        "total_inflow": { "type": "number", "example": 400320.0 },
+        "total_outflow": { "type": "number", "example": 253879.0 },
+        "round_trip_volume": { "type": "number", "example": 250000.0 },
+        "round_trip_ratio": { "type": "number", "example": 0.624 },
+        "cashflow_risk_score": { "type": "number", "example": 65.0 },
+        "verdict": { "type": "string", "enum": ["CLEAN", "SUSPICIOUS", "CIRCULAR_FRAUD"] },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "CrossDocConsistency": {
+      "type": "object",
+      "required": ["match_score", "status", "compared_sources", "reasons"],
+      "properties": {
+        "match_score": { "type": "number", "example": 95.0 },
+        "status": { "type": "string", "enum": ["MATCH", "PARTIAL_MISMATCH", "MISMATCH", "INSUFFICIENT_DATA"] },
+        "compared_sources": { "type": "array", "items": { "type": "string" } },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "ForensicPdfReport": {
       "type": "object",
       "required": [
@@ -168,6 +210,13 @@
           "maximum": 100,
           "description": "0 = pristine safe, 100 = blatant fraud",
           "example": 92.5
+        },
+        "account_holder_name": { "type": ["string", "null"], "example": "Rohan Mehta" },
+        "cashflow_analysis": {
+          "anyOf": [{ "$ref": "#/definitions/CashflowAnalysis" }, { "type": "null" }]
+        },
+        "cross_doc_consistency": {
+          "anyOf": [{ "$ref": "#/definitions/CrossDocConsistency" }, { "type": "null" }]
         }
       }
     },
@@ -351,6 +400,9 @@
         },
         "trust_token": {
           "anyOf": [{ "$ref": "#/definitions/TrustToken" }, { "type": "null" }]
+        },
+        "cross_doc_consistency": {
+          "anyOf": [{ "$ref": "#/definitions/CrossDocConsistency" }, { "type": "null" }]
         }
       }
     }
@@ -449,9 +501,10 @@
         {
           "path": "/cases/{id}/load-sample",
           "method": "POST",
-          "summary": "Demo acceleration endpoint to load clean or tampered sample documents into a case.",
+          "summary": "Demo acceleration endpoint to load clean, tampered, or circular cashflow sample documents into a case.",
           "parameters": [
-            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true }
+            { "name": "id", "in": "path", "type": "string", "format": "uuid", "required": true },
+            { "name": "mode", "in": "query", "type": "string", "enum": ["clean", "tampered", "circular"], "required": false }
           ],
           "request_body": {
             "content_type": "application/json",
@@ -459,7 +512,7 @@
               "type": "object",
               "required": ["sample_type"],
               "properties": {
-                "sample_type": { "type": "string", "enum": ["clean", "tampered"] }
+                "sample_type": { "type": "string", "enum": ["clean", "tampered", "circular"] }
               }
             }
           },
@@ -663,6 +716,28 @@
           "200": {
             "description": "ID card forgery analysis report.",
             "schema": { "$ref": "#/definitions/IdMaskingReport" }
+          }
+        }
+      },
+      {
+        "path": "/internal/analyze/cross-doc",
+        "method": "POST",
+        "summary": "Internal microservice endpoint called by Rust Gateway to verify identity consistency across application borrower name, bank statement account holder, and ID document.",
+        "request_body": {
+          "content_type": "application/json",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "declared_borrower_name": { "type": ["string", "null"], "example": "Rohan Mehta" },
+              "pdf_account_holder": { "type": ["string", "null"], "example": "Rohan Mehta" },
+              "id_holder_name": { "type": ["string", "null"], "example": "Rohan Mehta" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cross-document identity consistency evaluation report.",
+            "schema": { "$ref": "#/definitions/CrossDocConsistency" }
           }
         }
       }
