@@ -1,6 +1,6 @@
 import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
-import 'screens/dashboard_screen.dart';
+import 'screens/workspace_shell.dart';
 import 'theme/app_theme.dart';
 
 void main() {
@@ -34,7 +34,7 @@ class ProofRailLenderApp extends StatelessWidget {
           space: 1,
         ),
       ),
-      home: const DashboardScreen(),
+      home: const WorkspaceShell(),
     );
   }
 }
