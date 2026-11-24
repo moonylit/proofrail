@@ -13,6 +13,7 @@ use tracing::info;
 
 mod crypto;
 mod db;
+mod ledger;
 mod models;
 mod routes;
 mod verdict;
@@ -50,8 +51,18 @@ pub fn create_router(state: AppState) -> Router {
         .route("/cases/:id/bank-pdf", post(upload_bank_pdf))
         .route("/cases/:id/id-card", post(upload_id_card))
         .route("/cases/:id/liveness", post(upload_liveness))
-        // Trust verification
+        // JWKS discovery
+        .route("/.well-known/jwks.json", get(get_jwks))
+        .route("/api/v1/trust/jwks.json", get(get_jwks))
+        // Trust verification & revocation
         .route("/api/v1/trust/verify", post(verify_trust_token))
+        .route("/api/v1/trust/revoke", post(revoke_trust_token))
+        .route("/api/v1/trust/revocations", get(list_revocations))
+        .route("/api/v1/trust/revocations/:token_id", get(get_revocation_by_id))
+        // Audit ledger verification & history
+        .route("/api/v1/audit/verify-chain", get(verify_audit_chain))
+        .route("/api/v1/audit/cases/:id", get(get_case_audit_trail))
+        .route("/cases/:id/audit", get(get_case_audit_trail))
         // WebSockets
         .route("/ws/cases/:id", get(ws_case_handler))
         .route("/ws/feed", get(ws_feed_handler))
@@ -195,6 +206,94 @@ mod tests {
         .await
         .expect("find duplicate hash failed");
         assert!(dupes_for_same_case.is_empty());
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_db_audit_ledger_and_token_revocation() {
+        let temp_dir = std::env::temp_dir().join(format!("test_ledger_db_{}", uuid::Uuid::new_v4()));
+        let db_path = temp_dir.join("test.db");
+
+        let pool = db::init_db(&db_path).await.expect("init_db failed");
+        let case_id = uuid::Uuid::new_v4().to_string();
+
+        // 1. Append valid sequential entries
+        let e1 = db::append_ledger_entry(
+            &pool,
+            &case_id,
+            "CASE_CREATED",
+            "lender",
+            r#"{"borrower_id":"BOR-1","requested_amount":50000}"#,
+        )
+        .await
+        .expect("append e1 failed");
+        assert_eq!(e1.seq_id, 1);
+        assert_eq!(e1.prev_hash, "GENESIS");
+
+        let e2 = db::append_ledger_entry(
+            &pool,
+            &case_id,
+            "PDF_ANALYZED",
+            "borrower",
+            r#"{"tampering_detected":false}"#,
+        )
+        .await
+        .expect("append e2 failed");
+        assert_eq!(e2.seq_id, 2);
+        assert_eq!(e2.prev_hash, e1.entry_hash);
+
+        let e3 = db::append_ledger_entry(
+            &pool,
+            &case_id,
+            "TRUST_TOKEN_ISSUED",
+            "gateway",
+            r#"{"verdict":"ALLOW"}"#,
+        )
+        .await
+        .expect("append e3 failed");
+        assert_eq!(e3.seq_id, 3);
+        assert_eq!(e3.prev_hash, e2.entry_hash);
+
+        // 2. Verify pristine chain
+        let verify_res = db::verify_chain(&pool).await.expect("verify_chain failed");
+        assert!(verify_res.valid);
+        assert_eq!(verify_res.total_entries, 3);
+        assert_eq!(verify_res.broken_at_seq, None);
+
+        // 3. Verify case ledger retrieval
+        let case_entries = db::get_case_ledger_entries(&pool, &case_id).await.expect("get_case_ledger_entries failed");
+        assert_eq!(case_entries.len(), 3);
+
+        // 4. Test Token Revocation
+        let token_id = format!("tok-{}", uuid::Uuid::new_v4());
+        let rev = db::revoke_token(
+            &pool,
+            &token_id,
+            &case_id,
+            "Post-disbursal synthetic identity discovery",
+            "compliance_officer",
+        )
+        .await
+        .expect("revoke_token failed");
+        assert_eq!(rev.token_id, token_id);
+        assert_eq!(rev.reason, "Post-disbursal synthetic identity discovery");
+
+        let fetched_rev = db::get_token_revocation(&pool, &token_id).await.expect("get_token_revocation failed").expect("revocation record missing");
+        assert_eq!(fetched_rev.revoked_by, "compliance_officer");
+
+        let all_revs = db::list_revocations(&pool).await.expect("list_revocations failed");
+        assert_eq!(all_revs.len(), 1);
+
+        // 5. Tamper with DB row to verify tamper detection
+        sqlx::query("UPDATE audit_ledger SET payload_json = '{\"tampered\":true}' WHERE seq_id = 2")
+            .execute(&pool)
+            .await
+            .expect("tamper query failed");
+
+        let tampered_verify = db::verify_chain(&pool).await.expect("verify_chain failed");
+        assert!(!tampered_verify.valid);
+        assert_eq!(tampered_verify.broken_at_seq, Some(2));
 
         let _ = fs::remove_dir_all(temp_dir);
     }

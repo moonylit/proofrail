@@ -62,8 +62,45 @@ impl CryptoService {
         &self.fingerprint_hex
     }
 
+    /// Key ID for JWKS and tokens: first 16 hex chars of SHA-256(public_key)
+    pub fn kid(&self) -> String {
+        format!("proofrail-ed25519-{}", &self.fingerprint_hex[..16])
+    }
+
+    /// Construct standard RFC 8037 OKP JWK for this public key
+    pub fn jwk(&self) -> crate::models::JwkKey {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+
+        let x = URL_SAFE_NO_PAD.encode(self.verifying_key.as_bytes());
+        crate::models::JwkKey {
+            kty: "OKP".to_string(),
+            crv: "Ed25519".to_string(),
+            r#use: "sig".to_string(),
+            alg: "EdDSA".to_string(),
+            kid: self.kid(),
+            x,
+        }
+    }
+
+    /// Construct JWKS response containing active verification key
+    pub fn jwks(&self) -> crate::models::JwksResponse {
+        crate::models::JwksResponse {
+            keys: vec![self.jwk()],
+        }
+    }
+
     /// Sign a TrustTokenPayload by serializing it to deterministic canonical JSON.
-    pub fn sign_trust_token(&self, payload: TrustTokenPayload) -> Result<TrustToken, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn sign_trust_token(&self, mut payload: TrustTokenPayload) -> Result<TrustToken, Box<dyn std::error::Error + Send + Sync>> {
+        if payload.token_id.is_none() {
+            payload.token_id = Some(uuid::Uuid::new_v4().to_string());
+        }
+        if payload.key_id.is_none() {
+            payload.key_id = Some(self.kid());
+        }
+
+        let token_id = payload.token_id.clone();
+        let key_id = payload.key_id.clone();
         let canonical_json = to_canonical_json_string(&payload)?;
         let signature: Signature = self.signing_key.sign(canonical_json.as_bytes());
         let signature_hex = hex::encode(signature.to_bytes());
@@ -72,7 +109,10 @@ impl CryptoService {
             header: TrustTokenHeader {
                 alg: "Ed25519".to_string(),
                 typ: "PROOFRAIL-ATT".to_string(),
+                kid: Some(self.kid()),
             },
+            token_id,
+            key_id,
             payload,
             signature: signature_hex,
             public_key: self.public_key_hex.clone(),
@@ -145,6 +185,8 @@ mod tests {
 
     fn sample_payload() -> TrustTokenPayload {
         TrustTokenPayload {
+            token_id: None,
+            key_id: None,
             issuer: "ProofRail-Gateway-v1".to_string(),
             case_id: "d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0".to_string(),
             borrower_id: "BOR-123".to_string(),
@@ -207,6 +249,32 @@ mod tests {
         tampered_score.payload.composite_score = 5.1;
         let valid_score = CryptoService::verify_trust_token(&tampered_score).expect("verification error");
         assert!(!valid_score, "tampered score must fail verification");
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_jwks_discovery_and_key_id() {
+        let temp_dir = std::env::temp_dir().join(format!("test_jwks_{}", uuid::Uuid::new_v4()));
+        let key_path = temp_dir.join("test.key");
+
+        let crypto = CryptoService::init_or_load(&key_path).expect("failed to init crypto service");
+        let jwks = crypto.jwks();
+
+        assert_eq!(jwks.keys.len(), 1);
+        let jwk = &jwks.keys[0];
+        assert_eq!(jwk.kty, "OKP");
+        assert_eq!(jwk.crv, "Ed25519");
+        assert_eq!(jwk.r#use, "sig");
+        assert_eq!(jwk.alg, "EdDSA");
+        assert!(jwk.kid.starts_with("proofrail-ed25519-"));
+        assert!(!jwk.x.is_empty());
+
+        let payload = sample_payload();
+        let token = crypto.sign_trust_token(payload).expect("sign failed");
+        assert!(token.token_id.is_some());
+        assert_eq!(token.key_id, Some(crypto.kid()));
+        assert_eq!(token.header.kid, Some(crypto.kid()));
 
         let _ = fs::remove_dir_all(temp_dir);
     }

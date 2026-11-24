@@ -2,9 +2,11 @@ use std::fs;
 use std::path::Path;
 use sqlx::{sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions, Row, SqlitePool};
 use std::str::FromStr;
+use crate::ledger;
 use crate::models::{
-    Case, CaseStatus, ForensicPdfReport, IdMaskingReport, LenderDecision, LivenessReport,
-    QrPayload, RiskVerdict, TrustToken,
+    AuditLedgerEntry, Case, CaseStatus, ChainVerificationResult, ForensicPdfReport,
+    IdMaskingReport, LenderDecision, LivenessReport, QrPayload, RevocationRecord,
+    RiskVerdict, TrustToken,
 };
 
 pub async fn init_db<P: AsRef<Path>>(db_path: P) -> Result<SqlitePool, Box<dyn std::error::Error + Send + Sync>> {
@@ -22,8 +24,16 @@ pub async fn init_db<P: AsRef<Path>>(db_path: P) -> Result<SqlitePool, Box<dyn s
         .connect_with(options)
         .await?;
 
-    let migration_sql = include_str!("../migrations/001_init.sql");
-    for query in migration_sql.split(';') {
+    let migration_sql_1 = include_str!("../migrations/001_init.sql");
+    for query in migration_sql_1.split(';') {
+        let q = query.trim();
+        if !q.is_empty() {
+            sqlx::query(q).execute(&pool).await?;
+        }
+    }
+
+    let migration_sql_2 = include_str!("../migrations/002_ledger_and_revocation.sql");
+    for query in migration_sql_2.split(';') {
         let q = query.trim();
         if !q.is_empty() {
             sqlx::query(q).execute(&pool).await?;
@@ -386,4 +396,212 @@ pub async fn record_lender_decision(
     .await?;
 
     Ok(())
+}
+
+pub async fn append_ledger_entry(
+    pool: &SqlitePool,
+    case_id: &str,
+    event_type: &str,
+    actor: &str,
+    payload_json: &str,
+) -> Result<AuditLedgerEntry, Box<dyn std::error::Error + Send + Sync>> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await?;
+
+    let latest_row = sqlx::query(
+        "SELECT seq_id, entry_hash FROM audit_ledger ORDER BY seq_id DESC LIMIT 1"
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (next_seq, prev_hash) = match latest_row {
+        Some(r) => {
+            let s: i64 = r.get("seq_id");
+            let h: String = r.get("entry_hash");
+            (s + 1, h)
+        }
+        None => (1i64, "GENESIS".to_string()),
+    };
+
+    let entry_hash = ledger::compute_entry_hash(
+        next_seq,
+        &prev_hash,
+        case_id,
+        event_type,
+        actor,
+        payload_json,
+        &now,
+    );
+
+    sqlx::query(
+        r#"
+        INSERT INTO audit_ledger (
+            seq_id, case_id, event_type, actor, payload_json, created_at, prev_hash, entry_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(next_seq)
+    .bind(case_id)
+    .bind(event_type)
+    .bind(actor)
+    .bind(payload_json)
+    .bind(&now)
+    .bind(&prev_hash)
+    .bind(&entry_hash)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(AuditLedgerEntry {
+        seq_id: next_seq,
+        case_id: case_id.to_string(),
+        event_type: event_type.to_string(),
+        actor: actor.to_string(),
+        payload_json: payload_json.to_string(),
+        payload: serde_json::from_str(payload_json).unwrap_or(serde_json::Value::Null),
+        created_at: now,
+        prev_hash,
+        entry_hash,
+    })
+}
+
+pub async fn get_all_ledger_entries(
+    pool: &SqlitePool,
+) -> Result<Vec<AuditLedgerEntry>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        "SELECT seq_id, case_id, event_type, actor, payload_json, created_at, prev_hash, entry_hash FROM audit_ledger ORDER BY seq_id ASC"
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut entries = Vec::with_capacity(rows.len());
+    for r in rows {
+        let p_json: String = r.get("payload_json");
+        entries.push(AuditLedgerEntry {
+            seq_id: r.get("seq_id"),
+            case_id: r.get("case_id"),
+            event_type: r.get("event_type"),
+            actor: r.get("actor"),
+            payload_json: p_json.clone(),
+            payload: serde_json::from_str(&p_json).unwrap_or(serde_json::Value::Null),
+            created_at: r.get("created_at"),
+            prev_hash: r.get("prev_hash"),
+            entry_hash: r.get("entry_hash"),
+        });
+    }
+
+    Ok(entries)
+}
+
+pub async fn get_case_ledger_entries(
+    pool: &SqlitePool,
+    case_id: &str,
+) -> Result<Vec<AuditLedgerEntry>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        "SELECT seq_id, case_id, event_type, actor, payload_json, created_at, prev_hash, entry_hash FROM audit_ledger WHERE case_id = ? ORDER BY seq_id ASC"
+    )
+    .bind(case_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut entries = Vec::with_capacity(rows.len());
+    for r in rows {
+        let p_json: String = r.get("payload_json");
+        entries.push(AuditLedgerEntry {
+            seq_id: r.get("seq_id"),
+            case_id: r.get("case_id"),
+            event_type: r.get("event_type"),
+            actor: r.get("actor"),
+            payload_json: p_json.clone(),
+            payload: serde_json::from_str(&p_json).unwrap_or(serde_json::Value::Null),
+            created_at: r.get("created_at"),
+            prev_hash: r.get("prev_hash"),
+            entry_hash: r.get("entry_hash"),
+        });
+    }
+
+    Ok(entries)
+}
+
+pub async fn verify_chain(
+    pool: &SqlitePool,
+) -> Result<ChainVerificationResult, Box<dyn std::error::Error + Send + Sync>> {
+    let entries = get_all_ledger_entries(pool).await?;
+    Ok(ledger::verify_ledger_chain(&entries))
+}
+
+pub async fn revoke_token(
+    pool: &SqlitePool,
+    token_id: &str,
+    case_id: &str,
+    reason: &str,
+    revoked_by: &str,
+) -> Result<RevocationRecord, Box<dyn std::error::Error + Send + Sync>> {
+    let now = chrono::Utc::now().to_rfc3339();
+
+    sqlx::query(
+        r#"
+        INSERT INTO revoked_tokens (token_id, case_id, reason, revoked_at, revoked_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(token_id) DO UPDATE SET
+            reason = excluded.reason,
+            revoked_at = excluded.revoked_at,
+            revoked_by = excluded.revoked_by
+        "#,
+    )
+    .bind(token_id)
+    .bind(case_id)
+    .bind(reason)
+    .bind(&now)
+    .bind(revoked_by)
+    .execute(pool)
+    .await?;
+
+    Ok(RevocationRecord {
+        token_id: token_id.to_string(),
+        case_id: case_id.to_string(),
+        reason: reason.to_string(),
+        revoked_at: now,
+        revoked_by: revoked_by.to_string(),
+    })
+}
+
+pub async fn get_token_revocation(
+    pool: &SqlitePool,
+    token_id_or_case_id: &str,
+) -> Result<Option<RevocationRecord>, Box<dyn std::error::Error + Send + Sync>> {
+    let row = sqlx::query(
+        "SELECT token_id, case_id, reason, revoked_at, revoked_by FROM revoked_tokens WHERE token_id = ? OR case_id = ? ORDER BY revoked_at DESC LIMIT 1"
+    )
+    .bind(token_id_or_case_id)
+    .bind(token_id_or_case_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| RevocationRecord {
+        token_id: r.get("token_id"),
+        case_id: r.get("case_id"),
+        reason: r.get("reason"),
+        revoked_at: r.get("revoked_at"),
+        revoked_by: r.get("revoked_by"),
+    }))
+}
+
+pub async fn list_revocations(
+    pool: &SqlitePool,
+) -> Result<Vec<RevocationRecord>, Box<dyn std::error::Error + Send + Sync>> {
+    let rows = sqlx::query(
+        "SELECT token_id, case_id, reason, revoked_at, revoked_by FROM revoked_tokens ORDER BY revoked_at DESC"
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.into_iter().map(|r| RevocationRecord {
+        token_id: r.get("token_id"),
+        case_id: r.get("case_id"),
+        reason: r.get("reason"),
+        revoked_at: r.get("revoked_at"),
+        revoked_by: r.get("revoked_by"),
+    }).collect())
 }

@@ -44,6 +44,8 @@ pub enum WebSocketEventType {
     LivenessAnalyzed,
     VerdictIssued,
     LenderDecision,
+    TrustTokenRevoked,
+    LedgerAppended,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +240,9 @@ pub struct IdMaskingReport {
 pub struct TrustTokenHeader {
     pub alg: String,
     pub typ: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +289,12 @@ pub struct TrustTokenHashes {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrustTokenPayload {
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
     pub issuer: String,
     pub case_id: String,
     pub borrower_id: String,
@@ -300,6 +311,12 @@ pub struct TrustTokenPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrustToken {
     pub header: TrustTokenHeader,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
     pub payload: TrustTokenPayload,
     pub signature: String,
     pub public_key: String,
@@ -376,6 +393,108 @@ pub struct VerifyTrustTokenResponse {
     pub verdict: RiskVerdict,
     pub signed_at: String,
     pub verification_notes: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_reason: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+}
+
+// RFC 8037 JWK
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwkKey {
+    pub kty: String, // "OKP"
+    pub crv: String, // "Ed25519"
+    #[serde(rename = "use")]
+    pub r#use: String, // "sig"
+    pub alg: String, // "EdDSA"
+    pub kid: String,
+    pub x: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwksResponse {
+    pub keys: Vec<JwkKey>,
+}
+
+// Audit Ledger Entry
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLedgerEntry {
+    pub seq_id: i64,
+    pub case_id: String,
+    pub event_type: String,
+    pub actor: String,
+    pub payload_json: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub created_at: String,
+    pub prev_hash: String,
+    pub entry_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChainVerificationResult {
+    pub valid: bool,
+    pub total_entries: usize,
+    pub head_hash: String,
+    #[serde(default)]
+    pub broken_at_seq: Option<i64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaseAuditResponse {
+    pub case_id: String,
+    pub chain_valid: bool,
+    pub total_entries: usize,
+    pub entries: Vec<AuditLedgerEntry>,
+}
+
+// Revocation models
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeTokenRequest {
+    #[serde(default)]
+    pub case_id: Option<String>,
+    #[serde(default)]
+    pub token_id: Option<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevocationRecord {
+    pub token_id: String,
+    pub case_id: String,
+    pub reason: String,
+    pub revoked_at: String,
+    pub revoked_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeTokenResponse {
+    pub success: bool,
+    pub message: String,
+    pub token_id: String,
+    pub case_id: String,
+    pub reason: String,
+    pub revoked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListRevocationsResponse {
+    pub revocations: Vec<RevocationRecord>,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
