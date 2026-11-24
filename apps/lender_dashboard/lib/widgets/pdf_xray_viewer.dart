@@ -15,6 +15,35 @@ class PdfXrayViewer extends StatefulWidget {
 
 class _PdfXrayViewerState extends State<PdfXrayViewer> {
   int _selectedPageIndex = 0;
+  late final TransformationController _transformationController;
+
+  @override
+  void initState() {
+    super.initState();
+    _transformationController = TransformationController();
+  }
+
+  @override
+  void dispose() {
+    _transformationController.dispose();
+    super.dispose();
+  }
+
+  void _zoomIn() {
+    final matrix = _transformationController.value.clone();
+    matrix.scaleByDouble(1.25, 1.25, 1.0, 1.0);
+    _transformationController.value = matrix;
+  }
+
+  void _zoomOut() {
+    final matrix = _transformationController.value.clone();
+    matrix.scaleByDouble(0.8, 0.8, 1.0, 1.0);
+    _transformationController.value = matrix;
+  }
+
+  void _resetZoom() {
+    _transformationController.value = Matrix4.identity();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -73,36 +102,84 @@ class _PdfXrayViewerState extends State<PdfXrayViewer> {
                       ),
                   ],
                 ),
-                if (rep != null && rep.annotatedPages.length > 1)
-                  Row(
-                    children: List.generate(
-                      rep.annotatedPages.length,
-                      (idx) => InkWell(
-                        onTap: () => setState(() => _selectedPageIndex = idx),
+                Row(
+                  children: [
+                    if (rep != null && rep.annotatedPages.isNotEmpty) ...[
+                      InkWell(
+                        onTap: _zoomIn,
+                        borderRadius: BorderRadius.circular(3),
                         child: Container(
-                          margin: const EdgeInsets.only(left: 4),
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          padding: const EdgeInsets.all(4),
                           decoration: BoxDecoration(
-                            color: _selectedPageIndex == idx
-                                ? AppColors.textPrimary
-                                : AppColors.canvas,
-                            borderRadius: BorderRadius.circular(3),
                             border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: const Icon(Icons.zoom_in, size: 16, color: AppColors.textPrimary),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: _zoomOut,
+                        borderRadius: BorderRadius.circular(3),
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: const Icon(Icons.zoom_out, size: 16, color: AppColors.textPrimary),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: _resetZoom,
+                        borderRadius: BorderRadius.circular(3),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(3),
                           ),
                           child: Text(
-                            'P${idx + 1}',
-                            style: AppTypography.mono(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: _selectedPageIndex == idx
-                                  ? Colors.white
-                                  : AppColors.textSecondary,
+                            'RESET',
+                            style: AppTypography.mono(fontSize: 10, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    if (rep != null && rep.annotatedPages.length > 1)
+                      Row(
+                        children: List.generate(
+                          rep.annotatedPages.length,
+                          (idx) => InkWell(
+                            onTap: () => setState(() => _selectedPageIndex = idx),
+                            child: Container(
+                              margin: const EdgeInsets.only(left: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: _selectedPageIndex == idx
+                                    ? AppColors.textPrimary
+                                    : AppColors.canvas,
+                                borderRadius: BorderRadius.circular(3),
+                                border: Border.all(color: AppColors.border),
+                              ),
+                              child: Text(
+                                'P${idx + 1}',
+                                style: AppTypography.mono(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: _selectedPageIndex == idx
+                                      ? Colors.white
+                                      : AppColors.textSecondary,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -140,6 +217,7 @@ class _PdfXrayViewerState extends State<PdfXrayViewer> {
                     )
                   : ClipRect(
                       child: InteractiveViewer(
+                        transformationController: _transformationController,
                         minScale: 0.5,
                         maxScale: 5.0,
                         boundaryMargin: const EdgeInsets.all(40),

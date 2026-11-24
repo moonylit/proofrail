@@ -38,6 +38,7 @@ dependencies:
   qr_flutter: ^4.1.0
   google_fonts: ^9.0.0
   intl: ^0.20.3
+  file_picker: ^13.4.1
 
 dev_dependencies:
   flutter_test:

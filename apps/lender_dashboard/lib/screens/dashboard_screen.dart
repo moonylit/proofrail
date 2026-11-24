@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
-import '../config/api_config.dart';
 import '../models/case_models.dart';
 import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
@@ -19,56 +18,41 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   late final GatewayClient _client;
-  late final TextEditingController _urlController;
+  final TextEditingController _searchController = TextEditingController();
 
   List<Case> _cases = [];
   bool _isLoading = true;
-  bool _isGatewayOnline = false;
   String? _errorMessage;
   StreamSubscription<WebSocketMessage>? _wsSub;
-  Timer? _healthTimer;
+
+  String _searchQuery = '';
+  String _verdictFilter = 'ALL';
+  String _sortOption = 'Newest First';
 
   @override
   void initState() {
     super.initState();
     _client = widget.gatewayClient ?? GatewayClient();
-    _urlController = TextEditingController(text: ApiConfig.instance.gatewayBaseUrl);
-
     _initDashboard();
   }
 
   @override
   void dispose() {
     _wsSub?.cancel();
-    _healthTimer?.cancel();
-    _urlController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
   void _initDashboard() {
-    _checkHealth();
     _loadCases();
     _subscribeWs();
-
-    // Periodic health ping
-    _healthTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      _checkHealth();
-    });
   }
 
   void _subscribeWs() {
     _wsSub = _client.subscribeLenderFeed().listen((msg) {
       if (!mounted) return;
-      // When a WebSocket event is received, refresh the list
       _loadCases(showLoading: false);
     });
-  }
-
-  Future<void> _checkHealth() async {
-    final online = await _client.checkHealth();
-    if (mounted) {
-      setState(() => _isGatewayOnline = online);
-    }
   }
 
   Future<void> _loadCases({bool showLoading = true}) async {
@@ -125,314 +109,245 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ).then((_) => _loadCases(showLoading: false));
   }
 
-  void _updateGatewayUrl() {
-    final text = _urlController.text.trim();
-    if (text.isNotEmpty) {
-      ApiConfig.instance.updateGatewayBaseUrl(text);
-      _checkHealth();
-      _loadCases();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Gateway URL set to: ${ApiConfig.instance.gatewayBaseUrl}',
-            style: AppTypography.mono(fontSize: 12),
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+  List<Case> get _filteredCases {
+    final list = _cases.where((c) {
+      if (_searchQuery.isNotEmpty) {
+        final q = _searchQuery.toLowerCase();
+        final nameMatches = c.borrowerName.toLowerCase().contains(q);
+        final idMatches = c.id.toLowerCase().contains(q);
+        final borrowerIdMatches = c.borrowerId.toLowerCase().contains(q);
+        if (!nameMatches && !idMatches && !borrowerIdMatches) return false;
+      }
+
+      if (_verdictFilter == 'ALLOW') {
+        return c.verdict == RiskVerdict.allow;
+      } else if (_verdictFilter == 'FLAG') {
+        return c.verdict == RiskVerdict.flag;
+      } else if (_verdictFilter == 'BLOCK') {
+        return c.verdict == RiskVerdict.block;
+      } else if (_verdictFilter == 'PENDING REVIEW') {
+        return c.finalDecision == null;
+      }
+      return true;
+    }).toList();
+
+    if (_sortOption == 'Highest Risk') {
+      list.sort((a, b) => (b.compositeScore ?? 0).compareTo(a.compositeScore ?? 0));
+    } else if (_sortOption == 'Loan Amount (High-Low)') {
+      list.sort((a, b) => b.requestedAmount.compareTo(a.requestedAmount));
+    } else {
+      list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     }
+
+    return list;
   }
 
   @override
   Widget build(BuildContext context) {
     final total = _cases.length;
+    final totalVolume = _cases.fold<double>(0.0, (acc, c) => acc + c.requestedAmount);
     final allowCount = _cases.where((c) => c.verdict == RiskVerdict.allow).length;
+    final allowPassRate = total > 0 ? (allowCount / total * 100).toStringAsFixed(1) : '0.0';
     final flagCount = _cases.where((c) => c.verdict == RiskVerdict.flag).length;
-    final blockCount = _cases.where((c) => c.verdict == RiskVerdict.block).length;
+    final blockCases = _cases.where((c) => c.verdict == RiskVerdict.block).toList();
+    final blockCount = blockCases.length;
+    final blockedVolume = blockCases.fold<double>(0.0, (acc, c) => acc + c.requestedAmount);
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: SafeArea(
-        child: Column(
-          children: [
-            _buildTopBar(),
-            const Divider(height: 1, color: AppColors.border),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // KPI Row
-                    _buildKpiRow(
-                      total: total,
-                      allow: allowCount,
-                      flag: flagCount,
-                      block: blockCount,
-                    ),
-                    const SizedBox(height: 24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header
+              _buildHeader(),
+              const SizedBox(height: 20),
 
-                    // Queue Header
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              'APPLICANT VERIFICATION QUEUE',
-                              style: AppTypography.mono(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.card,
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: AppColors.border),
-                              ),
-                              child: Text(
-                                '$total active',
-                                style: AppTypography.mono(
-                                  fontSize: 11,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          'Click any row to enter Investigation Room',
-                          style: AppTypography.sans(
-                            fontSize: 11,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Queue Table / Content
-                    _buildQueueContent(),
-                  ],
-                ),
+              // KPI Row
+              _buildKpiRow(
+                total: total,
+                totalVolume: totalVolume,
+                allow: allowCount,
+                allowPassRate: allowPassRate,
+                flag: flagCount,
+                block: blockCount,
+                blockedVolume: blockedVolume,
               ),
-            ),
-          ],
+              const SizedBox(height: 20),
+
+              // Search, Filter & Sort Toolbar
+              _buildToolbar(),
+              const SizedBox(height: 16),
+
+              // Queue Content
+              _buildQueueContent(),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildTopBar() {
-    return Container(
-      color: AppColors.card,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      child: Row(
-        children: [
-          // ProofRail Wordmark
-          Text(
-            'PROOFRAIL',
-            style: AppTypography.mono(
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.2,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          const SizedBox(width: 16),
-          Container(
-            height: 16,
-            width: 1,
-            color: AppColors.border,
-          ),
-          const SizedBox(width: 16),
-
-          // Live Gateway Status Indicator
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: _isGatewayOnline
-                  ? AppColors.emeraldLight
-                  : AppColors.crimsonLight,
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: _isGatewayOnline
-                    ? AppColors.emerald.withValues(alpha: 0.3)
-                    : AppColors.crimson.withValues(alpha: 0.3),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+  Widget _buildHeader() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: _isGatewayOnline
-                        ? AppColors.emerald
-                        : AppColors.crimson,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
                 Text(
-                  _isGatewayOnline ? 'CONNECTED' : 'OFFLINE',
+                  'UNDERWRITING QUEUE',
                   style: AppTypography.mono(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: _isGatewayOnline
-                        ? AppColors.emerald
-                        : AppColors.crimson,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                    color: AppColors.textPrimary,
                   ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-
-          // Editable Gateway LAN URL
-          Expanded(
-            child: Row(
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 260),
-                  child: SizedBox(
-                    height: 32,
-                    child: TextField(
-                      controller: _urlController,
-                      style: AppTypography.mono(fontSize: 11),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: 'http://localhost:4000',
-                        hintStyle: AppTypography.mono(
-                          fontSize: 11,
-                          color: AppColors.textTertiary,
-                        ),
-                        contentPadding:
-                            const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        filled: true,
-                        fillColor: AppColors.canvas,
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(4),
-                          borderSide: const BorderSide(color: AppColors.border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(4),
-                          borderSide: const BorderSide(
-                              color: AppColors.textPrimary, width: 1.2),
-                        ),
-                      ),
-                      onSubmitted: (_) => _updateGatewayUrl(),
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.card,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Text(
+                    '${_cases.length} TOTAL',
+                    style: AppTypography.mono(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textSecondary,
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                IconButton(
-                  icon: const Icon(Icons.check, size: 16),
-                  tooltip: 'Update Gateway LAN URL',
-                  onPressed: _updateGatewayUrl,
-                  splashRadius: 16,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                ),
               ],
             ),
-          ),
-
-          // Refresh Button
-          IconButton(
-            icon: const Icon(Icons.refresh, size: 18),
-            tooltip: 'Refresh Queue',
-            onPressed: () {
-              _checkHealth();
-              _loadCases();
-            },
-            splashRadius: 18,
-          ),
-          const SizedBox(width: 10),
-
-          // Primary Obsidian "New Loan Case" Button
-          ElevatedButton(
-            key: const Key('new_loan_case_button'),
-            onPressed: _openCreateCaseDialog,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.textPrimary,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+            const SizedBox(height: 2),
+            Text(
+              'Real-time fraud triage and applicant verification pipeline',
+              style: AppTypography.sans(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.add, size: 16),
-                const SizedBox(width: 6),
-                Text(
-                  'New Loan Case',
-                  style: AppTypography.mono(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+          ],
+        ),
+        Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.refresh, size: 18),
+              tooltip: 'Refresh Queue',
+              onPressed: () => _loadCases(),
+              splashRadius: 18,
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              key: const Key('new_loan_case_button'),
+              onPressed: _openCreateCaseDialog,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.textPrimary,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.add, size: 16),
+                  const SizedBox(width: 6),
+                  Text(
+                    'New Loan Case',
+                    style: AppTypography.mono(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 
   Widget _buildKpiRow({
     required int total,
+    required double totalVolume,
     required int allow,
+    required String allowPassRate,
     required int flag,
     required int block,
+    required double blockedVolume,
   }) {
-    return Row(
-      children: [
-        Expanded(
-          child: _kpiCard(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth > 800;
+        final cards = [
+          _kpiCard(
             label: 'TOTAL CASES',
             value: total.toString(),
+            subtitle: 'Volume: ${Formatters.inr(totalVolume)}',
             color: AppColors.textPrimary,
           ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: _kpiCard(
+          _kpiCard(
             label: 'VERIFIED (ALLOW)',
             value: allow.toString(),
+            subtitle: 'Pass Rate: $allowPassRate%',
             color: AppColors.emerald,
           ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: _kpiCard(
-            label: 'FLAGGED',
+          _kpiCard(
+            label: 'FLAGGED (REVIEW)',
             value: flag.toString(),
+            subtitle: 'Manual Audit Req.',
             color: AppColors.amber,
           ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: _kpiCard(
+          _kpiCard(
             label: 'BLOCKED (FRAUD)',
             value: block.toString(),
+            subtitle: 'Blocked: ${Formatters.inr(blockedVolume)}',
             color: AppColors.crimson,
           ),
-        ),
-      ],
+        ];
+
+        if (isWide) {
+          return Row(
+            children: cards
+                .map((card) => Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: card,
+                      ),
+                    ))
+                .toList(),
+          );
+        } else {
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: cards
+                .map((card) => SizedBox(
+                      width: (constraints.maxWidth - 10) / 2,
+                      child: card,
+                    ))
+                .toList(),
+          );
+        }
+      },
     );
   }
 
   Widget _kpiCard({
     required String label,
     required String value,
+    required String subtitle,
     required Color color,
   }) {
     return Container(
@@ -448,20 +363,173 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Text(
             label,
             style: AppTypography.mono(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
               color: AppColors.textSecondary,
-              letterSpacing: 0.3,
+              letterSpacing: 0.4,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             value,
             style: AppTypography.mono(
-              fontSize: 26,
+              fontSize: 24,
               fontWeight: FontWeight.w700,
               color: color,
             ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            subtitle,
+            style: AppTypography.mono(
+              fontSize: 10,
+              color: AppColors.textSecondary,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToolbar() {
+    const filterOptions = ['ALL', 'ALLOW', 'FLAG', 'BLOCK', 'PENDING REVIEW'];
+    const sortOptions = ['Newest First', 'Highest Risk', 'Loan Amount (High-Low)'];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          // Search input
+          SizedBox(
+            width: 250,
+            height: 32,
+            child: TextField(
+              controller: _searchController,
+              onChanged: (val) {
+                setState(() {
+                  _searchQuery = val.trim();
+                });
+              },
+              style: AppTypography.mono(fontSize: 11),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Filter name or case ID...',
+                hintStyle: AppTypography.sans(fontSize: 11, color: AppColors.textTertiary),
+                prefixIcon: const Icon(Icons.search, size: 15, color: AppColors.textTertiary),
+                prefixIconConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                suffixIcon: _searchQuery.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear, size: 13),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                      )
+                    : null,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                filled: true,
+                fillColor: AppColors.canvas,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(4),
+                  borderSide: const BorderSide(color: AppColors.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(4),
+                  borderSide: const BorderSide(color: AppColors.textPrimary, width: 1.2),
+                ),
+              ),
+            ),
+          ),
+
+          // Filter pills
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: filterOptions.map((pill) {
+              final isSelected = _verdictFilter == pill;
+              return InkWell(
+                onTap: () {
+                  setState(() {
+                    _verdictFilter = pill;
+                  });
+                },
+                borderRadius: BorderRadius.circular(4),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isSelected ? AppColors.textPrimary : AppColors.canvas,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: isSelected ? AppColors.textPrimary : AppColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    pill,
+                    style: AppTypography.mono(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: isSelected ? Colors.white : AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+
+          // Sort selector
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'SORT:',
+                style: AppTypography.mono(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textTertiary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.canvas,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: _sortOption,
+                    icon: const Icon(Icons.keyboard_arrow_down, size: 15),
+                    style: AppTypography.mono(fontSize: 11, color: AppColors.textPrimary),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _sortOption = val);
+                      }
+                    },
+                    items: sortOptions.map((opt) {
+                      return DropdownMenuItem<String>(
+                        value: opt,
+                        child: Text(opt, style: AppTypography.mono(fontSize: 11)),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -584,6 +652,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
+    final filtered = _filteredCases;
+
+    if (filtered.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+        decoration: BoxDecoration(
+          color: AppColors.card,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.search_off, size: 32, color: AppColors.textSecondary),
+              const SizedBox(height: 12),
+              Text(
+                'No matching cases found',
+                style: AppTypography.sans(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'No applications match query "$_searchQuery" with filter "$_verdictFilter"',
+                style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 14),
+              OutlinedButton(
+                onPressed: () {
+                  setState(() {
+                    _searchQuery = '';
+                    _searchController.clear();
+                    _verdictFilter = 'ALL';
+                  });
+                },
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: AppColors.border),
+                ),
+                child: Text('Reset Filters', style: AppTypography.mono(fontSize: 11)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Container(
       decoration: BoxDecoration(
         color: AppColors.card,
@@ -688,7 +801,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 ),
               ],
-              rows: _cases.map((c) {
+              rows: filtered.map((c) {
                 final pdfDone = c.pdfReport != null;
                 final pdfFailed = c.pdfReport?.tamperingDetected == true ||
                     c.pdfReport?.mathAuditPassed == false;
