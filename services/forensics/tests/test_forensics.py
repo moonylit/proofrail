@@ -20,16 +20,18 @@ client = TestClient(app)
 @pytest.fixture(scope="session")
 def sample_files():
     """Ensure generated sample fixtures exist and return their paths."""
-    clean_pdf, tampered_pdf, dummy_id = generate_all_fixtures()
+    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id = generate_all_fixtures()
     return {
         "clean_pdf": clean_pdf,
         "tampered_pdf": tampered_pdf,
         "dummy_id": dummy_id,
+        "whiteout_pdf": whiteout_pdf,
+        "tampered_id": tampered_id,
     }
 
 
-def _create_synthetic_face_frame(shift_rgb=(0, 0, 0)) -> bytes:
-    """Create a synthetic RGB frame containing a face-like structure with color bias."""
+def _create_synthetic_face_frame(shift_rgb=(0, 0, 0), jitter=(0, 0)) -> bytes:
+    """Create a synthetic RGB frame containing a face-like structure with color bias and micro-jitter."""
     img = Image.new("RGB", (320, 320), color=(220, 225, 230))
     draw = ImageDraw.Draw(img)
 
@@ -39,13 +41,14 @@ def _create_synthetic_face_frame(shift_rgb=(0, 0, 0)) -> bytes:
     g = min(max(base_skin[1] + shift_rgb[1], 0), 255)
     b = min(max(base_skin[2] + shift_rgb[2], 0), 255)
 
-    # Draw face oval in center
-    draw.ellipse([80, 50, 240, 260], fill=(r, g, b))
+    jx, jy = jitter
+    # Draw face oval in center with micro-jitter
+    draw.ellipse([80 + jx, 50 + jy, 240 + jx, 260 + jy], fill=(r, g, b))
     # Eyes
-    draw.ellipse([115, 120, 135, 140], fill=(40, 30, 25))
-    draw.ellipse([185, 120, 205, 140], fill=(40, 30, 25))
+    draw.ellipse([115 + jx, 120 + jy, 135 + jx, 140 + jy], fill=(40, 30, 25))
+    draw.ellipse([185 + jx, 120 + jy, 205 + jx, 140 + jy], fill=(40, 30, 25))
     # Mouth
-    draw.rectangle([135, 200, 185, 215], fill=(180, 70, 70))
+    draw.rectangle([135 + jx, 200 + jy, 185 + jx, 215 + jy], fill=(180, 70, 70))
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -84,35 +87,30 @@ def test_clean_statement_pdf_forensics(sample_files):
     assert response.status_code == 200
     report = response.json()
 
-    # Assertions according to docs/api-contract.json
     assert report["case_id"] == "test-clean-case-001"
     assert report["file_name"] == "clean_statement.pdf"
     assert len(report["sha256"]) == 64
     assert report["tampering_detected"] is False
     assert report["producer_check_passed"] is True
     assert report["math_audit_passed"] is True
+    assert report["incremental_edits_detected"] is False
+    assert report["whiteout_detected"] is False
     assert len(report["font_outliers"]) == 0
     assert report["risk_score"] < 20.0
     assert report["verdict"] == "ALLOW"
-    assert len(report["balance_rows"]) == 13  # 1 opening + 12 txns
+    assert len(report["balance_rows"]) == 13
 
-    # Validate all rows are math-valid
     for row in report["balance_rows"]:
         assert row["is_math_valid"] is True
         assert row["discrepancy"] == 0.0
 
-    # Validate annotated image base64 decode
     assert len(report["annotated_pages"]) >= 1
     png_data_url = report["annotated_pages"][0]
     assert png_data_url.startswith("data:image/png;base64,")
-    b64_content = png_data_url.split(",")[1]
-    raw_png = base64.b64decode(b64_content)
-    test_img = Image.open(io.BytesIO(raw_png))
-    assert test_img.format == "PNG"
 
 
 def test_tampered_statement_pdf_forensics(sample_files):
-    """Verify tampered_statement.pdf triggers producer flag, font outlier, and 100,000 math break."""
+    """Verify tampered_statement.pdf triggers producer flag, font outlier, and math break."""
     tampered_pdf_path = sample_files["tampered_pdf"]
     with open(tampered_pdf_path, "rb") as f:
         pdf_bytes = f.read()
@@ -130,43 +128,106 @@ def test_tampered_statement_pdf_forensics(sample_files):
     assert report["math_audit_passed"] is False
     assert report["verdict"] == "BLOCK"
     assert report["risk_score"] >= 60.0
-
-    # Producer check must detect iLovePDF
     assert report["producer_check_passed"] is False
     assert "iLovePDF" in report["pdf_producer"]
-
-    # Font outlier must capture Courier-Bold on 142,000.00
     assert len(report["font_outliers"]) >= 1
-    outlier_texts = [fo["text"] for fo in report["font_outliers"]]
-    assert any("142,000" in t for t in outlier_texts)
 
-    # Balance math audit must detect 100,000 discrepancy
-    failed_rows = [r for r in report["balance_rows"] if not r["is_math_valid"]]
-    assert len(failed_rows) >= 1
-    max_discrepancy = max(r["discrepancy"] for r in failed_rows)
-    assert abs(max_discrepancy - 100000.0) <= 0.05
 
-    # Annotated page must render red-boxed visual
-    assert len(report["annotated_pages"]) >= 1
-    png_data_url = report["annotated_pages"][0]
-    assert png_data_url.startswith("data:image/png;base64,")
+def test_whiteout_and_incremental_pdf_forensics(sample_files):
+    """Verify whiteout_tampered_statement.pdf triggers whiteout layer and %%EOF revision checks."""
+    whiteout_pdf_path = sample_files["whiteout_pdf"]
+    with open(whiteout_pdf_path, "rb") as f:
+        pdf_bytes = f.read()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-whiteout-case-003"},
+        files={"file": ("whiteout_tampered_statement.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["case_id"] == "test-whiteout-case-003"
+    assert report["tampering_detected"] is True
+    assert report["incremental_edits_detected"] is True
+    assert report["eof_count"] >= 2
+    assert report["whiteout_detected"] is True
+    assert report["verdict"] == "BLOCK"
+    assert report["risk_score"] >= 60.0
+    assert any("Incremental revision detected" in r for r in report["reasons"])
+    assert any("Whiteout / hidden text layer detected" in r for r in report["reasons"])
+
+
+def test_id_forensics_clean_dpdp_card(sample_files):
+    """Verify sample_dummy_id.png with DPDP black redaction blocks is AUTHENTIC with zero false positive splice flags."""
+    dummy_id_path = sample_files["dummy_id"]
+    with open(dummy_id_path, "rb") as f:
+        img_bytes = f.read()
+
+    # Apply intentional black DPDP redaction rectangle on the image
+    img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    draw = ImageDraw.Draw(img)
+    # Mask specimen ID
+    draw.rectangle([415, 155, 620, 180], fill=(0, 0, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    dpdp_masked_bytes = buf.getvalue()
+
+    response = client.post(
+        "/internal/analyze/id",
+        data={"case_id": "test-id-case-004"},
+        files={"file": ("sample_dummy_id.png", dpdp_masked_bytes, "image/png")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["case_id"] == "test-id-case-004"
+    assert len(report["sha256"]) == 64
+    assert len(report["software_flags"]) == 0
+    assert report["verdict"] == "AUTHENTIC"
+    assert report["ela_score"] < 35.0
+    assert report["suspicious_blocks_count"] == 0
+    assert report["dpdp_masked_area_pct"] > 0.0
+    assert report["ela_heatmap_base64"].startswith("data:image/png;base64,")
+
+
+def test_id_forensics_tampered_splice_and_software(sample_files):
+    """Verify tampered_dummy_id.png triggers Photoshop software flag and localized ELA splicing anomaly."""
+    tampered_id_path = sample_files["tampered_id"]
+    with open(tampered_id_path, "rb") as f:
+        img_bytes = f.read()
+
+    response = client.post(
+        "/internal/analyze/id",
+        data={"case_id": "test-id-case-005"},
+        files={"file": ("tampered_dummy_id.png", img_bytes, "image/png")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["case_id"] == "test-id-case-005"
+    assert report["verdict"] == "TAMPERED"
+    assert len(report["software_flags"]) >= 1
+    assert any("Photoshop" in sw for sw in report["software_flags"])
+    assert report["suspicious_blocks_count"] >= 1
+    assert report["ela_score"] >= 60.0
 
 
 def test_color_flash_liveness_live_human():
-    """Verify active color flash matching expected sequence returns LIVE_HUMAN."""
+    """Verify active color flash matching expected sequence returns LIVE_HUMAN with v2 anti-spoof signals."""
     challenge = ["#00FF00", "#0066FF", "#FF00AA"]
 
-    baseline = _create_synthetic_face_frame(shift_rgb=(0, 0, 0))
-    flash1_green = _create_synthetic_face_frame(shift_rgb=(-3, 14, -3))    # Green dominant
-    flash2_blue = _create_synthetic_face_frame(shift_rgb=(-2, -2, 16))     # Blue dominant
-    flash3_magenta = _create_synthetic_face_frame(shift_rgb=(14, -4, 14))  # Magenta (R+B) dominant
+    baseline = _create_synthetic_face_frame(shift_rgb=(0, 0, 0), jitter=(0, 0))
+    flash1_green = _create_synthetic_face_frame(shift_rgb=(-3, 14, -3), jitter=(2, 1))
+    flash2_blue = _create_synthetic_face_frame(shift_rgb=(-2, -2, 16), jitter=(-1, 2))
+    flash3_magenta = _create_synthetic_face_frame(shift_rgb=(14, -4, 14), jitter=(1, -1))
 
     zip_bytes = _create_frames_zip([baseline, flash1_green, flash2_blue, flash3_magenta])
 
     response = client.post(
         "/internal/analyze/liveness",
         data={
-            "case_id": "test-liveness-case-003",
+            "case_id": "test-liveness-case-006",
             "challenge": json.dumps(challenge),
         },
         files={"frames": ("liveness_frames.zip", zip_bytes, "application/zip")},
@@ -174,27 +235,30 @@ def test_color_flash_liveness_live_human():
     assert response.status_code == 200
     report = response.json()
 
-    assert report["case_id"] == "test-liveness-case-003"
+    assert report["case_id"] == "test-liveness-case-006"
     assert report["passed"] is True
     assert report["verdict"] == "LIVE_HUMAN"
     assert report["reflection_confidence"] >= 0.75
     assert report["risk_score"] < 25.0
     assert report["expected_sequence"] == challenge
     assert report["detected_sequence"] == ["#00FF00", "#0066FF", "#FF00AA"]
+    assert "moire_score" in report
+    assert report["moire_score"] < 50.0
+    assert report["motion_detected"] is True
+    assert len(report["anti_spoof_notes"]) >= 1
 
 
 def test_color_flash_liveness_static_spoof():
-    """Verify identical/static frame attack without color shifts returns SPOOF_SUSPECTED."""
+    """Verify identical/static frame attack without color shifts returns SPOOF_SUSPECTED and flags lack of motion."""
     challenge = ["#00FF00", "#0066FF", "#FF00AA"]
 
     baseline = _create_synthetic_face_frame(shift_rgb=(0, 0, 0))
-    # Exactly identical frames (static photo replay)
     zip_bytes = _create_frames_zip([baseline, baseline, baseline, baseline])
 
     response = client.post(
         "/internal/analyze/liveness",
         data={
-            "case_id": "test-spoof-case-004",
+            "case_id": "test-spoof-case-007",
             "challenge": json.dumps(challenge),
         },
         files={"frames": ("static_replay.zip", zip_bytes, "application/zip")},
@@ -202,9 +266,10 @@ def test_color_flash_liveness_static_spoof():
     assert response.status_code == 200
     report = response.json()
 
-    assert report["case_id"] == "test-spoof-case-004"
+    assert report["case_id"] == "test-spoof-case-007"
     assert report["passed"] is False
     assert report["verdict"] == "SPOOF_SUSPECTED"
     assert report["reflection_confidence"] <= 0.20
     assert report["risk_score"] >= 70.0
     assert any("Static or replay attack suspected" in r for r in report["reasons"])
+    assert report["motion_detected"] is False

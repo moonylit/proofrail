@@ -61,15 +61,15 @@ def log_info(msg: str):
 
 
 def ensure_fixtures_exist():
-    """Ensure clean, tampered PDFs and dummy ID image exist and are fresh."""
+    """Ensure clean, tampered PDFs, whiteout PDFs, and dummy ID images exist and are fresh."""
     FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
     from services.forensics.fixtures.generate_samples import generate_all_fixtures
-    clean_pdf, tampered_pdf, dummy_id = generate_all_fixtures()
+    clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id = generate_all_fixtures()
     log_info(f"Verified sample fixtures at {FIXTURES_DIR}")
 
 
-def create_synthetic_face_frame(shift_rgb=(0, 0, 0)) -> bytes:
-    """Create synthetic face image for active color-flash verification."""
+def create_synthetic_face_frame(shift_rgb=(0, 0, 0), jitter=(0, 0)) -> bytes:
+    """Create synthetic face image for active color-flash verification with natural micro-motion."""
     img = Image.new("RGB", (320, 320), color=(220, 225, 230))
     draw = ImageDraw.Draw(img)
     base_skin = [210, 175, 150]
@@ -77,10 +77,11 @@ def create_synthetic_face_frame(shift_rgb=(0, 0, 0)) -> bytes:
     g = min(max(base_skin[1] + shift_rgb[1], 0), 255)
     b = min(max(base_skin[2] + shift_rgb[2], 0), 255)
 
-    draw.ellipse([80, 50, 240, 260], fill=(r, g, b))
-    draw.ellipse([115, 120, 135, 140], fill=(40, 30, 25))
-    draw.ellipse([185, 120, 205, 140], fill=(40, 30, 25))
-    draw.rectangle([135, 200, 185, 215], fill=(180, 70, 70))
+    jx, jy = jitter
+    draw.ellipse([80 + jx, 50 + jy, 240 + jx, 260 + jy], fill=(r, g, b))
+    draw.ellipse([115 + jx, 120 + jy, 135 + jx, 140 + jy], fill=(40, 30, 25))
+    draw.ellipse([185 + jx, 120 + jy, 205 + jx, 140 + jy], fill=(40, 30, 25))
+    draw.rectangle([135 + jx, 200 + jy, 185 + jx, 215 + jy], fill=(180, 70, 70))
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -237,10 +238,10 @@ class E2EVerifier:
         # 5. Borrower submits active color-flash liveness sequence
         log_substep("2.4", "Borrower submits active color-flash selfie frames")
         challenge = qr["flash_challenge"]
-        baseline = create_synthetic_face_frame((0, 0, 0))
-        flash1 = create_synthetic_face_frame((-3, 14, -3))
-        flash2 = create_synthetic_face_frame((-2, -2, 16))
-        flash3 = create_synthetic_face_frame((14, -4, 14))
+        baseline = create_synthetic_face_frame((0, 0, 0), jitter=(0, 0))
+        flash1 = create_synthetic_face_frame((-3, 14, -3), jitter=(2, 1))
+        flash2 = create_synthetic_face_frame((-2, -2, 16), jitter=(-1, 2))
+        flash3 = create_synthetic_face_frame((14, -4, 14), jitter=(1, -1))
         frames_zip = create_frames_zip([baseline, flash1, flash2, flash3])
 
         res_live = self.client.post(
@@ -417,15 +418,136 @@ class E2EVerifier:
         self.assert_true(l_rep["risk_score"] >= 70.0, f"High spoof risk score: {l_rep['risk_score']}")
 
     # =========================================================================
-    # Phase E: Queue Listing & Filtering Verification
+    # Phase E: Forensics v2 Byte-Level, ELA ID Forgery & Fraud Memory
+    # =========================================================================
+    def test_v2_forensics_and_fraud_memory_flow(self):
+        log_header("Stage 5: Forensics v2 (Whiteout, ELA Splice, Fraud Memory Duplicate Detection)")
+
+        # 1. Create case for v2 forensics
+        log_substep("5.1", "Create case for whiteout and spliced ID inspection")
+        res_create = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-V2-001", "borrower_name": "Kavita Nair", "requested_amount": 350000.0},
+        )
+        self.assert_true(res_create.status_code == 201, "POST /cases HTTP 201 Created")
+        case_a_id = res_create.json()["id"]
+
+        # 2. Upload whiteout statement with incremental revisions
+        log_substep("5.2", "Upload PDF with opaque whiteout overlay and incremental %%EOF trailer")
+        whiteout_path = FIXTURES_DIR / "whiteout_tampered_statement.pdf"
+        with open(whiteout_path, "rb") as f:
+            whiteout_bytes = f.read()
+
+        res_pdf = self.client.post(
+            f"{self.gateway_url}/cases/{case_a_id}/bank-pdf",
+            files={"file": ("whiteout_tampered_statement.pdf", whiteout_bytes, "application/pdf")},
+        )
+        self.assert_true(res_pdf.status_code == 200, "POST /cases/:id/bank-pdf HTTP 200")
+        pdf_rep = res_pdf.json()["report"]
+        self.assert_true(pdf_rep["whiteout_detected"] is True, "Whiteout vector overlay detected covering monetary text")
+        self.assert_true(pdf_rep["incremental_edits_detected"] is True, "Incremental revisions / %%EOF multiple updates detected")
+        self.assert_true(pdf_rep["eof_count"] >= 2, f"EOF marker count: {pdf_rep['eof_count']} (>= 2)")
+        self.assert_true(res_pdf.json()["verdict"] == "BLOCK", "Verdict on whiteout statement is BLOCK")
+
+        # 3. Upload spliced ID card with Photoshop metadata
+        log_substep("5.3", "Upload forged ID card with spliced portrait photo and Photoshop tags")
+        tampered_id_path = FIXTURES_DIR / "tampered_dummy_id.png"
+        with open(tampered_id_path, "rb") as f:
+            tampered_id_bytes = f.read()
+
+        res_id = self.client.post(
+            f"{self.gateway_url}/cases/{case_a_id}/id-card",
+            files={"file": ("tampered_dummy_id.png", tampered_id_bytes, "image/png")},
+        )
+        self.assert_true(res_id.status_code == 200, "POST /cases/:id/id-card HTTP 200")
+        id_rep = res_id.json()
+        self.assert_true(id_rep.get("verdict") == "TAMPERED", "ID verification verdict: TAMPERED")
+        self.assert_true(
+            len(id_rep.get("software_flags", [])) >= 1,
+            f"Photoshop software signatures detected: {id_rep.get('software_flags')}",
+        )
+        self.assert_true(
+            any("Photoshop" in sw for sw in id_rep.get("software_flags", [])),
+            "Adobe Photoshop tag identified in image metadata",
+        )
+        self.assert_true(
+            id_rep.get("suspicious_blocks_count", 0) >= 1,
+            f"Localized ELA grid splicing anomaly blocks detected: {id_rep.get('suspicious_blocks_count')}",
+        )
+        self.assert_true(
+            id_rep.get("ela_score", 0.0) >= 60.0,
+            f"High ELA variance score: {id_rep.get('ela_score')}",
+        )
+
+        # 4. Verify case A score breakdown contains transparent explainable signals
+        log_substep("5.4", "Verify explainable weighted risk score breakdown in case dossier")
+        res_case_a = self.client.get(f"{self.gateway_url}/cases/{case_a_id}")
+        self.assert_true(res_case_a.status_code == 200, "GET /cases/:id HTTP 200")
+        dossier_a = res_case_a.json()
+        breakdown = dossier_a.get("score_breakdown", [])
+        signals = [s.get("signal") for s in breakdown]
+        log_info(f"Case A Risk Signals: {signals}")
+        self.assert_true(
+            "PDF_STRUCTURAL_TAMPERING" in signals,
+            "Score breakdown includes PDF_STRUCTURAL_TAMPERING (45 pts)",
+        )
+        self.assert_true(
+            "ID_IMAGE_TAMPERING" in signals,
+            "Score breakdown includes ID_IMAGE_TAMPERING (50 pts)",
+        )
+
+        # 5. Cross-Case Duplicate Hash Detection (Fraud Memory)
+        log_substep("5.5", "Cross-case duplicate hash detection: applicant B submits identical document")
+        res_create_b = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-SYNDICATE-002", "borrower_name": "Suresh Syndicate", "requested_amount": 400000.0},
+        )
+        self.assert_true(res_create_b.status_code == 201, "POST /cases HTTP 201 Created")
+        case_b_id = res_create_b.json()["id"]
+
+        # Upload identical PDF to case B
+        res_pdf_b = self.client.post(
+            f"{self.gateway_url}/cases/{case_b_id}/bank-pdf",
+            files={"file": ("reused_statement.pdf", whiteout_bytes, "application/pdf")},
+        )
+        self.assert_true(res_pdf_b.status_code == 200, "POST /cases/:id/bank-pdf HTTP 200")
+        pdf_rep_b = res_pdf_b.json()["report"]
+        self.assert_true(
+            pdf_rep_b.get("repeat_submission") is True,
+            "Fraud memory flagged cross-case repeat document submission: TRUE",
+        )
+        matched_cases = pdf_rep_b.get("matched_case_ids", [])
+        self.assert_true(
+            case_a_id in matched_cases,
+            f"Fraud memory matched prior Case A ID '{case_a_id}' in matched list: {matched_cases}",
+        )
+        reasons = pdf_rep_b.get("reasons", [])
+        self.assert_true(
+            any("REPEAT DOCUMENT HASH DETECTED" in r for r in reasons),
+            "Report reasons detail cross-case repeat document hash match",
+        )
+
+        # Verify case B score breakdown contains DUPLICATE_CROSS_CASE_HASH
+        res_case_b = self.client.get(f"{self.gateway_url}/cases/{case_b_id}")
+        dossier_b = res_case_b.json()
+        breakdown_b = dossier_b.get("score_breakdown", [])
+        signals_b = [s.get("signal") for s in breakdown_b]
+        log_info(f"Case B Risk Signals: {signals_b}")
+        self.assert_true(
+            "DUPLICATE_CROSS_CASE_HASH" in signals_b,
+            "Score breakdown includes DUPLICATE_CROSS_CASE_HASH (60 pts)",
+        )
+
+    # =========================================================================
+    # Phase F: Queue Listing & Filtering Verification
     # =========================================================================
     def test_cases_queue(self):
-        log_header("Stage 5: Lender Dashboard Queue Listing & Filtering")
+        log_header("Stage 6: Lender Dashboard Queue Listing & Filtering")
         res = self.client.get(f"{self.gateway_url}/cases?limit=20")
         self.assert_true(res.status_code == 200, "GET /cases HTTP 200")
         data = res.json()
         self.assert_true("cases" in data and "total" in data, "Response contains cases array and total count")
-        self.assert_true(data["total"] >= 3, f"Total cases recorded: {data['total']} (>= 3)")
+        self.assert_true(data["total"] >= 4, f"Total cases recorded: {data['total']} (>= 4)")
         log_info(f"Queue count: {data['total']} cases successfully tracked across lifecycle.")
 
 
@@ -491,6 +613,14 @@ def main():
 
     if not gateway_up:
         log_info("Rust Gateway not detected on :4000. Launching gateway...")
+        # Clean stale test DB for isolated deterministic run
+        db_file = ROOT_DIR / "services" / "gateway" / "data" / "proofrail.db"
+        if db_file.exists():
+            try:
+                db_file.unlink()
+            except Exception:
+                pass
+
         # Check if pre-built target exists for instant start
         built_target = ROOT_DIR / "services" / "gateway" / "target" / "debug" / "proofrail-gateway.exe"
         if built_target.exists():
@@ -513,6 +643,7 @@ def main():
         verifier.test_pristine_borrower_journey()
         verifier.test_forgery_detection_flow()
         verifier.test_liveness_spoof_detection()
+        verifier.test_v2_forensics_and_fraud_memory_flow()
         verifier.test_cases_queue()
 
         total_elapsed = time.time() - start_total_time
