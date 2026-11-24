@@ -26,19 +26,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,12 +64,15 @@ import com.proofrail.borrower.network.GatewayApi
 import com.proofrail.borrower.network.IdCardUploadResult
 import com.proofrail.borrower.privacy.DpdpMaskingResult
 import com.proofrail.borrower.privacy.OnDeviceDpdpMasker
+import com.proofrail.borrower.ui.components.InstitutionalCard
+import com.proofrail.borrower.ui.components.PrimaryObsidianButton
+import com.proofrail.borrower.ui.components.SecondaryOutlineButton
+import com.proofrail.borrower.ui.components.StatusBadge
+import com.proofrail.borrower.ui.components.VerificationStepper
 import com.proofrail.borrower.ui.theme.BackgroundCanvas
 import com.proofrail.borrower.ui.theme.BorderHairline
 import com.proofrail.borrower.ui.theme.CodeLabel
 import com.proofrail.borrower.ui.theme.CodeLabelSmall
-import com.proofrail.borrower.ui.theme.PrimaryButton
-import com.proofrail.borrower.ui.theme.PrimaryButtonText
 import com.proofrail.borrower.ui.theme.StatusCrimson
 import com.proofrail.borrower.ui.theme.StatusCrimsonBg
 import com.proofrail.borrower.ui.theme.StatusEmerald
@@ -71,7 +81,6 @@ import com.proofrail.borrower.ui.theme.SurfaceCard
 import com.proofrail.borrower.ui.theme.TextPrimary
 import com.proofrail.borrower.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 
 @Composable
 fun DocumentUploadScreen(
@@ -84,6 +93,8 @@ fun DocumentUploadScreen(
     val scrollState = rememberScrollState()
 
     // Bank PDF state
+    var pdfFileName by remember { mutableStateOf<String?>(null) }
+    var pdfSizeBytes by remember { mutableLongStateOf(0L) }
     var isUploadingPdf by remember { mutableStateOf(false) }
     var pdfResult by remember { mutableStateOf<BankPdfUploadResult?>(null) }
     var pdfError by remember { mutableStateOf<String?>(null) }
@@ -91,11 +102,11 @@ fun DocumentUploadScreen(
     // ID Card state
     var isMaskingId by remember { mutableStateOf(false) }
     var isUploadingId by remember { mutableStateOf(false) }
-    var maskingResult by remember { mutableStateOf<DpdpMaskingResult?>(null) }
+    var pendingMaskingResult by remember { mutableStateOf<DpdpMaskingResult?>(null) }
     var idResult by remember { mutableStateOf<IdCardUploadResult?>(null) }
     var idError by remember { mutableStateOf<String?>(null) }
 
-    // PDF File Picker
+    // 1. PDF File Picker Launcher
     val pdfPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -111,6 +122,9 @@ fun DocumentUploadScreen(
                         return@launch
                     }
                     val fileName = "bank_statement.pdf"
+                    pdfFileName = fileName
+                    pdfSizeBytes = bytes.size.toLong()
+
                     val result = GatewayApi.uploadBankPdf(gatewayUrl, caseId, bytes, fileName)
                     result.onSuccess {
                         pdfResult = it
@@ -126,47 +140,48 @@ fun DocumentUploadScreen(
         }
     }
 
-    // ID Image Picker
-    val idPickerLauncher = rememberLauncherForActivityResult(
+    // Helper to process selected raw ID bitmap
+    fun processRawIdBitmap(bitmap: Bitmap) {
+        coroutineScope.launch {
+            try {
+                isMaskingId = true
+                idError = null
+                val masker = OnDeviceDpdpMasker()
+                val maskRes = masker.redactIdentityCard(bitmap)
+                pendingMaskingResult = maskRes
+            } catch (e: Exception) {
+                idError = e.message ?: "On-device masking failed"
+            } finally {
+                isMaskingId = false
+            }
+        }
+    }
+
+    // 2. ID Photo via Camera Launcher
+    val idCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap: Bitmap? ->
+        if (bitmap != null) {
+            processRawIdBitmap(bitmap)
+        }
+    }
+
+    // 3. ID Photo via Gallery Launcher
+    val idGalleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
             coroutineScope.launch {
                 try {
-                    isMaskingId = true
-                    idError = null
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    val bitmap = BitmapFactory.decodeStream(inputStream)
-                    if (bitmap == null) {
-                        idError = "Selected image could not be decoded."
-                        isMaskingId = false
-                        return@launch
-                    }
-
-                    // Run 100% On-Device DPDP Masking
-                    val masker = OnDeviceDpdpMasker()
-                    val maskRes = masker.redactIdentityCard(bitmap)
-                    maskingResult = maskRes
-                    isMaskingId = false
-
-                    // Upload redacted PNG bytes only
-                    isUploadingId = true
-                    val uploadRes = GatewayApi.uploadMaskedId(
-                        gatewayUrl,
-                        caseId,
-                        maskRes.redactedPngBytes,
-                        maskRes.detectedPatterns
-                    )
-                    uploadRes.onSuccess {
-                        idResult = it
-                    }.onFailure {
-                        idError = it.message ?: "ID upload failed"
+                    val stream = context.contentResolver.openInputStream(uri)
+                    val bitmap = BitmapFactory.decodeStream(stream)
+                    if (bitmap != null) {
+                        processRawIdBitmap(bitmap)
+                    } else {
+                        idError = "Could not decode chosen image."
                     }
                 } catch (e: Exception) {
-                    idError = e.message ?: "Error processing ID"
-                } finally {
-                    isMaskingId = false
-                    isUploadingId = false
+                    idError = e.message ?: "Failed to open image"
                 }
             }
         }
@@ -176,56 +191,53 @@ fun DocumentUploadScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(BackgroundCanvas)
-            .padding(20.dp)
-            .verticalScroll(scrollState)
     ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "PROOFRAIL",
-                    style = CodeLabel.copy(fontWeight = FontWeight.Bold, letterSpacing = 2.sp),
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Document Verification",
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFFE4E4E7).copy(alpha = 0.5f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "STEP 2 OF 3",
-                    style = CodeLabel.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Active Case Token Chip
-        Box(
+        // Scrollable content area
+        Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(SurfaceCard)
-                .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
-                .padding(12.dp)
+                .verticalScroll(scrollState)
+                .padding(20.dp)
         ) {
-            Column {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "PROOFRAIL",
+                        style = CodeLabel.copy(fontWeight = FontWeight.Bold, letterSpacing = 2.sp),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Document Ingestion & Redaction",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
+                StatusBadge(
+                    text = "STEP 2 OF 3",
+                    color = TextPrimary,
+                    backgroundColor = Color(0xFFF4F4F5),
+                    borderColor = BorderHairline
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Stepper
+            VerificationStepper(currentStep = 2)
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Active Case Token Chip
+            InstitutionalCard {
                 Text(
-                    text = "ACTIVE VERIFICATION SESSION",
-                    style = CodeLabelSmall.copy(color = TextSecondary)
+                    text = "ACTIVE CASE IDENTIFIER",
+                    style = CodeLabelSmall.copy(color = TextSecondary, fontWeight = FontWeight.SemiBold)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -234,417 +246,486 @@ fun DocumentUploadScreen(
                     color = TextPrimary
                 )
             }
-        }
 
-        Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-        // Card 1: Bank Statement PDF
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(SurfaceCard)
-                .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
-                .padding(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Description,
-                        contentDescription = "Bank PDF",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Bank Statement PDF",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
+            // Card 1: Bank Statement PDF
+            InstitutionalCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = "Bank PDF",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Bank Statement PDF",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                    }
+
+                    if (pdfResult != null) {
+                        val isBlocked = pdfResult?.verdict == "BLOCK" || pdfResult?.tamperingDetected == true
+                        StatusBadge(
+                            text = pdfResult?.verdict ?: "ANALYZED",
+                            color = if (isBlocked) StatusCrimson else StatusEmerald,
+                            backgroundColor = if (isBlocked) StatusCrimsonBg else StatusEmeraldBg,
+                            borderColor = if (isBlocked) StatusCrimson.copy(alpha = 0.3f) else StatusEmerald.copy(alpha = 0.3f)
+                        )
+                    } else if (isUploadingPdf) {
+                        StatusBadge(
+                            text = "AUDITING",
+                            color = Color(0xFFD97706),
+                            backgroundColor = Color(0xFFFFFBEB)
+                        )
+                    } else {
+                        StatusBadge(text = "PENDING")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Upload authentic PDF statement. Forensic engine audits running arithmetic, font outlier glyphs, and revision structures.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    lineHeight = 16.sp
+                )
+
+                if (pdfFileName != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFFF4F4F5))
+                            .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = pdfFileName ?: "statement.pdf",
+                            style = CodeLabelSmall.copy(color = TextPrimary, fontWeight = FontWeight.Medium)
+                        )
+                        Text(
+                            text = "${(pdfSizeBytes / 1024).coerceAtLeast(1)} KB",
+                            style = CodeLabelSmall.copy(color = TextSecondary)
+                        )
+                    }
                 }
 
                 if (pdfResult != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(
-                                if (pdfResult?.verdict == "BLOCK" || pdfResult?.tamperingDetected == true) StatusCrimsonBg
-                                else StatusEmeraldBg
-                            )
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = BorderHairline, thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Text(text = "Math Balance Audit:", style = CodeLabelSmall)
                         Text(
-                            text = pdfResult?.verdict ?: "ANALYZED",
-                            style = CodeLabel.copy(
-                                fontSize = 11.sp,
+                            text = if (pdfResult?.mathAuditPassed == true) "PASSED (0 errors)" else "FAILED (Discrepancy)",
+                            style = CodeLabelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = if (pdfResult?.verdict == "BLOCK" || pdfResult?.tamperingDetected == true) StatusCrimson
-                                else StatusEmerald
+                                color = if (pdfResult?.mathAuditPassed == true) StatusEmerald else StatusCrimson
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(text = "Tampering Anomaly:", style = CodeLabelSmall)
+                        Text(
+                            text = if (pdfResult?.tamperingDetected == true) "FLAGGED" else "NONE DETECTED",
+                            style = CodeLabelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (pdfResult?.tamperingDetected == true) StatusCrimson else StatusEmerald
                             )
                         )
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Upload authentic bank statement PDF. Python forensic engine audits running balance arithmetic and font glyph structures.",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                lineHeight = 16.sp
-            )
-
-            if (pdfResult != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(color = BorderHairline, thickness = 1.dp)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(text = "Math Balance Audit:", style = CodeLabelSmall)
-                    Text(
-                        text = if (pdfResult?.mathAuditPassed == true) "PASSED (0 violations)" else "FAILED (Discrepancy)",
-                        style = CodeLabelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (pdfResult?.mathAuditPassed == true) StatusEmerald else StatusCrimson
-                        )
-                    )
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(text = "Tampering Anomaly:", style = CodeLabelSmall)
-                    Text(
-                        text = if (pdfResult?.tamperingDetected == true) "FLAGGED" else "NONE DETECTED",
-                        style = CodeLabelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (pdfResult?.tamperingDetected == true) StatusCrimson else StatusEmerald
-                        )
-                    )
-                }
-            }
-
-            if (pdfError != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(text = pdfError ?: "", fontSize = 12.sp, color = StatusCrimson)
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-                    enabled = !isUploadingPdf,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryButton,
-                        contentColor = PrimaryButtonText
-                    ),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                ) {
-                    if (isUploadingPdf) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Forensic Auditing...", fontSize = 13.sp)
-                    } else {
+                if (pdfError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.UploadFile,
-                            contentDescription = "Upload",
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = StatusCrimson,
+                            modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (pdfResult != null) "Re-upload PDF" else "Select PDF", fontSize = 13.sp)
+                        Text(text = pdfError ?: "", fontSize = 12.sp, color = StatusCrimson)
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Demo fast generator button
-                OutlinedButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            isUploadingPdf = true
-                            pdfError = null
-                            val mockPdfBytes = generateMinimalPdfBytes()
-                            val res = GatewayApi.uploadBankPdf(gatewayUrl, caseId, mockPdfBytes, "demo_statement.pdf")
-                            res.onSuccess { pdfResult = it }
-                                .onFailure { pdfError = it.message ?: "Upload failed" }
-                            isUploadingPdf = false
-                        }
-                    },
-                    enabled = !isUploadingPdf,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.height(42.dp)
-                ) {
-                    Text("Sample PDF", fontSize = 12.sp, color = TextPrimary)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Card 2: Identity Document (DPDP On-Device Masked)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(SurfaceCard)
-                .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
-                .padding(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "DPDP Masked ID",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Identity Document",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
-                    )
-                }
-
-                if (idResult != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(StatusEmeraldBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "DPDP COMPLIANT",
-                            style = CodeLabel.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = StatusEmerald
-                            )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        PrimaryObsidianButton(
+                            text = if (pdfResult != null) "Replace PDF" else "Select PDF",
+                            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            isLoading = isUploadingPdf,
+                            leadingIcon = Icons.Default.UploadFile
                         )
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    SecondaryOutlineButton(
+                        text = "Sample PDF",
+                        onClick = {
+                            coroutineScope.launch {
+                                isUploadingPdf = true
+                                pdfError = null
+                                val mockPdfBytes = generateMinimalPdfBytes()
+                                pdfFileName = "demo_statement.pdf"
+                                pdfSizeBytes = mockPdfBytes.size.toLong()
+
+                                val res = GatewayApi.uploadBankPdf(gatewayUrl, caseId, mockPdfBytes, "demo_statement.pdf")
+                                res.onSuccess { pdfResult = it }
+                                    .onFailure { pdfError = it.message ?: "Upload failed" }
+                                isUploadingPdf = false
+                            }
+                        },
+                        isLoading = isUploadingPdf,
+                        modifier = Modifier.width(130.dp)
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Scans photo locally on device with ML Kit. Permanent solid black mask is drawn over raw PII before transmission.",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                lineHeight = 16.sp
-            )
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Redacted Preview Box
-            if (maskingResult != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
-                        .background(Color.White)
-                        .padding(8.dp)
+            // Card 2: Identity Document (DPDP On-Device Masked)
+            InstitutionalCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        // Crucial Compliance Badge
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StatusEmeraldBg)
-                                .border(1.dp, StatusEmerald.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
-                                .padding(vertical = 4.dp, horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Compliant",
-                                    tint = StatusEmerald,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "MASKED ON-DEVICE — RAW PII NEVER UPLOADED",
-                                    style = CodeLabel.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = StatusEmerald
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "DPDP Masked ID",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Identity Document",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                    }
+
+                    if (idResult != null) {
+                        StatusBadge(
+                            text = "DPDP COMPLIANT",
+                            color = StatusEmerald,
+                            backgroundColor = StatusEmeraldBg,
+                            borderColor = StatusEmerald.copy(alpha = 0.3f)
+                        )
+                    } else if (pendingMaskingResult != null) {
+                        StatusBadge(
+                            text = "AWAITING CONFIRMATION",
+                            color = Color(0xFFD97706),
+                            backgroundColor = Color(0xFFFFFBEB)
+                        )
+                    } else if (isMaskingId) {
+                        StatusBadge(
+                            text = "MASKING LOCAL",
+                            color = TextPrimary
+                        )
+                    } else {
+                        StatusBadge(text = "PENDING")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Scanned 100% on device with ML Kit. Permanent solid black mask is drawn over raw PII before transmission.",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    lineHeight = 16.sp
+                )
+
+                // REDACTION REVIEW PANEL (Shown BEFORE upload as strictly required)
+                if (pendingMaskingResult != null && idResult == null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                            .background(Color.White)
+                            .padding(10.dp)
+                    ) {
+                        Column {
+                            // Compliance Verification Banner
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(StatusEmeraldBg)
+                                    .border(1.dp, StatusEmerald.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                                    .padding(vertical = 6.dp, horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Shield,
+                                        contentDescription = "Compliant",
+                                        tint = StatusEmerald,
+                                        modifier = Modifier.size(14.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "DPDP MASKED ON-DEVICE — ${pendingMaskingResult?.redactionCount ?: 0} SENSITIVE FIELDS REDACTED • RAW PII NEVER LEAVES DEVICE",
+                                        style = CodeLabel.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StatusEmerald
+                                        )
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Masked Image Bitmap Preview
+                            pendingMaskingResult?.redactedBitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Redacted ID Preview",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(text = "Protected Regions:", style = CodeLabelSmall)
+                                Text(
+                                    text = "${pendingMaskingResult?.redactionCount} fields permanently blackened",
+                                    style = CodeLabelSmall.copy(fontWeight = FontWeight.Bold, color = TextPrimary)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Explicit Confirm & Upload + Retake / Change Buttons
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    PrimaryObsidianButton(
+                                        text = "Confirm & Upload Redacted ID",
+                                        onClick = {
+                                            val maskRes = pendingMaskingResult ?: return@PrimaryObsidianButton
+                                            coroutineScope.launch {
+                                                isUploadingId = true
+                                                idError = null
+                                                val uploadRes = GatewayApi.uploadMaskedId(
+                                                    gatewayUrl,
+                                                    caseId,
+                                                    maskRes.redactedPngBytes,
+                                                    maskRes.detectedPatterns
+                                                )
+                                                uploadRes.onSuccess {
+                                                    idResult = it
+                                                }.onFailure {
+                                                    idError = it.message ?: "ID upload failed"
+                                                }
+                                                isUploadingId = false
+                                            }
+                                        },
+                                        isLoading = isUploadingId,
+                                        leadingIcon = Icons.Default.Upload
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                SecondaryOutlineButton(
+                                    text = "Retake / Change",
+                                    onClick = {
+                                        pendingMaskingResult = null
+                                        idError = null
+                                    },
+                                    enabled = !isUploadingId,
+                                    modifier = Modifier.width(140.dp)
                                 )
                             }
                         }
+                    }
+                }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        maskingResult?.redactedBitmap?.let { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Redacted ID Preview",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(140.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(text = "Redacted Regions:", style = CodeLabelSmall)
-                            Text(
-                                text = "${maskingResult?.redactionCount} fields redacted",
-                                style = CodeLabelSmall.copy(fontWeight = FontWeight.Bold, color = TextPrimary)
-                            )
-                        }
-
-                        if (idResult?.sha256?.isNotBlank() == true) {
+                // Uploaded ID Summary (when upload is completed)
+                if (idResult != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFF4F4F5))
+                            .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = StatusEmerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Redacted ID Transmitted",
+                                        style = CodeLabelSmall.copy(fontWeight = FontWeight.Bold, color = TextPrimary)
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        idResult = null
+                                        pendingMaskingResult = null
+                                    }
+                                ) {
+                                    Text("Replace", fontSize = 11.sp, color = TextPrimary)
+                                }
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(text = "Redacted SHA-256:", style = CodeLabelSmall)
+                                Text(text = "SHA-256 Digest:", style = CodeLabelSmall)
                                 Text(
                                     text = idResult?.sha256?.take(16) + "...",
-                                    style = CodeLabelSmall.copy(color = TextSecondary)
+                                    style = CodeLabelSmall.copy(color = TextSecondary, fontFamily = FontFamily.Monospace)
                                 )
                             }
                         }
                     }
                 }
-            }
 
-            if (idError != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(text = idError ?: "", fontSize = 12.sp, color = StatusCrimson)
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { idPickerLauncher.launch("image/*") },
-                    enabled = !isMaskingId && !isUploadingId,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryButton,
-                        contentColor = PrimaryButtonText
-                    ),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                ) {
-                    if (isMaskingId) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Masking On-Device...", fontSize = 13.sp)
-                    } else if (isUploadingId) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Uploading Redacted...", fontSize = 13.sp)
-                    } else {
+                if (idError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Select ID",
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = StatusCrimson,
+                            modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (idResult != null) "Re-scan ID" else "Select ID Card", fontSize = 13.sp)
+                        Text(text = idError ?: "", fontSize = 12.sp, color = StatusCrimson)
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Demo sample ID card generator button
-                OutlinedButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            try {
-                                isMaskingId = true
-                                idError = null
-                                val sampleBitmap = generateSampleIdCardBitmap()
-                                val masker = OnDeviceDpdpMasker()
-                                val maskRes = masker.redactIdentityCard(sampleBitmap)
-                                maskingResult = maskRes
-                                isMaskingId = false
-
-                                isUploadingId = true
-                                val uploadRes = GatewayApi.uploadMaskedId(
-                                    gatewayUrl,
-                                    caseId,
-                                    maskRes.redactedPngBytes,
-                                    maskRes.detectedPatterns
-                                )
-                                uploadRes.onSuccess { idResult = it }
-                                    .onFailure { idError = it.message ?: "ID upload failed" }
-                            } catch (e: Exception) {
-                                idError = e.message ?: "Failed to generate sample ID"
-                            } finally {
-                                isMaskingId = false
-                                isUploadingId = false
-                            }
+                // If not currently reviewing and not yet uploaded, show photo acquisition options
+                if (pendingMaskingResult == null && idResult == null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            SecondaryOutlineButton(
+                                text = "Take Photo",
+                                onClick = { idCameraLauncher.launch(null) },
+                                isLoading = isMaskingId,
+                                leadingIcon = Icons.Default.CameraAlt
+                            )
                         }
-                    },
-                    enabled = !isMaskingId && !isUploadingId,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.height(42.dp)
-                ) {
-                    Text("Sample ID", fontSize = 12.sp, color = TextPrimary)
+
+                        Box(modifier = Modifier.weight(1f)) {
+                            SecondaryOutlineButton(
+                                text = "Gallery",
+                                onClick = { idGalleryLauncher.launch("image/*") },
+                                isLoading = isMaskingId,
+                                leadingIcon = Icons.Default.Image
+                            )
+                        }
+
+                        SecondaryOutlineButton(
+                            text = "Sample ID",
+                            onClick = {
+                                coroutineScope.launch {
+                                    try {
+                                        isMaskingId = true
+                                        idError = null
+                                        val sampleBitmap = generateSampleIdCardBitmap()
+                                        val masker = OnDeviceDpdpMasker()
+                                        val maskRes = masker.redactIdentityCard(sampleBitmap)
+                                        pendingMaskingResult = maskRes
+                                    } catch (e: Exception) {
+                                        idError = e.message ?: "Failed to generate sample ID"
+                                    } finally {
+                                        isMaskingId = false
+                                    }
+                                }
+                            },
+                            isLoading = isMaskingId,
+                            modifier = Modifier.width(110.dp)
+                        )
+                    }
                 }
             }
+
+            Spacer(modifier = Modifier.height(20.dp))
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Step 3 Action: Proceed to Flash Liveness
-        Button(
-            onClick = onProceedToLiveness,
+        // Sticky Bottom Action Bar
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryButton,
-                contentColor = PrimaryButtonText
-            ),
-            shape = RoundedCornerShape(6.dp)
+                .background(SurfaceCard)
+                .border(1.dp, BorderHairline)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            Text(
-                text = "Continue to Color-Flash Liveness",
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp
-            )
+            Column {
+                PrimaryObsidianButton(
+                    text = "Continue to Color-Flash Liveness",
+                    onClick = onProceedToLiveness,
+                    enabled = true
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    TextButton(onClick = onProceedToLiveness) {
+                        Text(
+                            text = "Skip to Liveness (Test Mode)",
+                            fontSize = 12.sp,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
         }
     }
 }

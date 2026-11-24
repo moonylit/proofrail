@@ -16,6 +16,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,14 +35,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +49,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,14 +63,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.proofrail.borrower.network.GatewayApi
 import com.proofrail.borrower.network.LivenessUploadResult
+import com.proofrail.borrower.ui.components.InstitutionalCard
+import com.proofrail.borrower.ui.components.PrimaryObsidianButton
+import com.proofrail.borrower.ui.components.StatusBadge
+import com.proofrail.borrower.ui.components.VerificationStepper
 import com.proofrail.borrower.ui.theme.BackgroundCanvas
 import com.proofrail.borrower.ui.theme.BorderHairline
 import com.proofrail.borrower.ui.theme.CodeLabel
-import com.proofrail.borrower.ui.theme.PrimaryButton
-import com.proofrail.borrower.ui.theme.PrimaryButtonText
 import com.proofrail.borrower.ui.theme.StatusCrimson
 import com.proofrail.borrower.ui.theme.StatusEmerald
-import com.proofrail.borrower.ui.theme.SurfaceCard
+import com.proofrail.borrower.ui.theme.StatusEmeraldBg
 import com.proofrail.borrower.ui.theme.TextPrimary
 import com.proofrail.borrower.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
@@ -103,13 +107,13 @@ fun FlashLivenessScreen(
     var currentFlashColor by remember { mutableStateOf(Color.Transparent) }
     var countdownNumber by remember { mutableIntStateOf(3) }
     var activeChallengeStep by remember { mutableIntStateOf(0) }
-    var statusText by remember { mutableStateOf("Position your face within the oval") }
+    var statusText by remember { mutableStateOf("Align your face directly within the oval viewfinder") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var imageCapture: ImageCapture? by remember { mutableStateOf(null) }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    // Screen brightness override management
+    // Screen brightness override management with safe disposal restoration
     DisposableEffect(Unit) {
         val activity = context as? Activity
         val window = activity?.window
@@ -126,45 +130,43 @@ fun FlashLivenessScreen(
         }
     }
 
-    // Function to set full brightness
     fun setFullBrightness(enable: Boolean) {
         val window = (context as? Activity)?.window ?: return
         val lp = window.attributes
         lp.screenBrightness = if (enable) {
-            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
+            1.0f // Full brightness
         } else {
             WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
         window.attributes = lp
     }
 
-    // Color transition animation
     val animatedFlashBg by animateColorAsState(
         targetValue = currentFlashColor,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 180),
         label = "FlashColorAnim"
     )
 
-    // Execute automated sequence
     fun startChallengeSequence() {
         coroutineScope.launch {
             try {
+                errorMessage = null
                 stage = LivenessStage.COUNTDOWN
                 statusText = "Hold still..."
                 countdownNumber = 3
-                delay(800)
+                delay(750)
                 countdownNumber = 2
-                delay(800)
+                delay(750)
                 countdownNumber = 1
-                delay(800)
+                delay(750)
 
                 // 1. Capture neutral baseline frame
                 stage = LivenessStage.CAPTURING_BASELINE
-                statusText = "Capturing baseline..."
+                statusText = "Capturing baseline frame..."
                 val baselineBytes = captureFrameOrSimulated(imageCapture, cameraExecutor, null)
-                delay(300)
+                delay(250)
 
-                // 2. Automated Flash Sequence
+                // 2. Automated Flash Sequence at Max Brightness
                 stage = LivenessStage.FLASHING_CHALLENGE
                 setFullBrightness(true)
                 val flashFrames = mutableListOf<ByteArray>()
@@ -177,22 +179,21 @@ fun FlashLivenessScreen(
                     val hexColor = activeColors[i]
                     val parsedColor = parseHexColor(hexColor)
                     currentFlashColor = parsedColor
-                    statusText = "Challenge $activeChallengeStep of ${activeColors.size} ($hexColor)"
+                    statusText = "Color Challenge $activeChallengeStep of ${activeColors.size} ($hexColor)"
 
-                    // Mid-flash delay before capture
                     delay(350)
                     val frameBytes = captureFrameOrSimulated(imageCapture, cameraExecutor, hexColor)
                     flashFrames.add(frameBytes)
                     delay(350)
                 }
 
-                // Reset screen
+                // Reset screen color & brightness
                 currentFlashColor = Color.Transparent
                 setFullBrightness(false)
 
-                // 3. Post to Gateway
+                // 3. Post to Gateway for FFT and reflection analysis
                 stage = LivenessStage.ANALYZING
-                statusText = "Verifying photometric reflection..."
+                statusText = "Forensic gateway analyzing photometric reflections..."
 
                 val result = GatewayApi.uploadLivenessFrames(
                     gatewayUrl = gatewayUrl,
@@ -242,33 +243,32 @@ fun FlashLivenessScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Active Color-Flash Liveness",
+                        text = "Photometric Flash Liveness",
                         fontSize = 12.sp,
                         color = TextSecondary
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFFE4E4E7).copy(alpha = 0.5f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "STEP 3 OF 3",
-                        style = CodeLabel.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = TextPrimary
-                    )
-                }
+                StatusBadge(
+                    text = "STEP 3 OF 3",
+                    color = TextPrimary,
+                    backgroundColor = Color(0xFFF4F4F5),
+                    borderColor = BorderHairline
+                )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Oval Camera Viewfinder / Flash Stage Box
+            // Stepper
+            VerificationStepper(currentStep = 3)
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Front Camera Viewfinder with Face Alignment Oval Overlay
             Box(
                 modifier = Modifier
-                    .size(width = 280.dp, height = 360.dp)
-                    .clip(RoundedCornerShape(140.dp))
-                    .border(2.dp, BorderHairline, RoundedCornerShape(140.dp))
+                    .size(width = 290.dp, height = 370.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, BorderHairline, RoundedCornerShape(16.dp))
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -302,7 +302,7 @@ fun FlashLivenessScreen(
                                     capture
                                 )
                             } catch (_: Exception) {
-                                // Fallback to simulated frames if front camera unavailable on test device
+                                // Fallback to simulated frames if front camera is unavailable
                             }
                         }, ContextCompat.getMainExecutor(ctx))
 
@@ -311,7 +311,37 @@ fun FlashLivenessScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Flash overlay on camera view
+                // Face Alignment Oval Overlay drawn via Compose Canvas
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val ovalW = size.width * 0.74f
+                    val ovalH = size.height * 0.72f
+                    val left = (size.width - ovalW) / 2f
+                    val top = (size.height - ovalH) / 2f
+
+                    drawOval(
+                        color = Color.White.copy(alpha = 0.85f),
+                        topLeft = Offset(left, top),
+                        size = Size(ovalW, ovalH),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
+
+                // Active Challenge Flash Pill
+                if (stage == LivenessStage.FLASHING_CHALLENGE) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp)
+                    ) {
+                        StatusBadge(
+                            text = "FLASH $activeChallengeStep OF 3",
+                            color = Color.White,
+                            backgroundColor = Color.Black.copy(alpha = 0.75f)
+                        )
+                    }
+                }
+
+                // Flash overlay wash on camera preview
                 if (currentFlashColor != Color.Transparent) {
                     Box(
                         modifier = Modifier
@@ -326,23 +356,25 @@ fun FlashLivenessScreen(
                         modifier = Modifier
                             .size(80.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.7f)),
+                            .background(Color.Black.copy(alpha = 0.75f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = countdownNumber.toString(),
-                            fontSize = 36.sp,
+                            fontSize = 38.sp,
                             fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
                             color = Color.White
                         )
                     }
                 }
 
+                // Analyzing spinner
                 if (stage == LivenessStage.ANALYZING) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.7f)),
+                            .background(Color.Black.copy(alpha = 0.75f)),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = StatusEmerald, strokeWidth = 2.dp)
@@ -350,14 +382,15 @@ fun FlashLivenessScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Status message
+            // Guidance Status Message
             Text(
                 text = statusText,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = TextPrimary
+                color = TextPrimary,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
 
             if (errorMessage != null) {
@@ -382,31 +415,11 @@ fun FlashLivenessScreen(
 
             // Action Button
             if (stage == LivenessStage.READY || stage == LivenessStage.FAILED) {
-                Button(
+                PrimaryObsidianButton(
+                    text = if (stage == LivenessStage.FAILED) "Retry Color Flash Attestation" else "Start 3-Second Liveness Check",
                     onClick = { startChallengeSequence() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryButton,
-                        contentColor = PrimaryButtonText
-                    ),
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.FlashOn,
-                            contentDescription = "Start",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (stage == LivenessStage.FAILED) "Retry Color Flash Sequence" else "Start 3-Second Liveness Check",
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
+                    leadingIcon = Icons.Default.FlashOn
+                )
             }
         }
     }
@@ -459,75 +472,52 @@ private suspend fun captureFrameOrSimulated(
                 return capturedBytes
             }
         } catch (_: Exception) {
-            // Fall through to simulated generator
+            // Fall through to simulation
         }
     }
 
-    // High fidelity simulated front camera frame with calibrated photometric reflection
     return generateSimulatedLivenessFrame(flashColorHex)
 }
 
 /**
- * Generates an authentic simulated selfie frame with facial structure and reflection delta.
+ * Generates an in-memory JPEG frame of a face with specular photometric highlight.
  */
-private fun generateSimulatedLivenessFrame(flashHex: String?): ByteArray {
+private fun generateSimulatedLivenessFrame(flashColorHex: String?): ByteArray {
     val width = 480
     val height = 640
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    // Neutral dark ambient background
-    canvas.drawColor(AndroidColor.rgb(30, 32, 36))
+    // Neutral background
+    canvas.drawColor(AndroidColor.rgb(235, 235, 240))
 
-    val flashRgb = if (flashHex != null) {
-        val clean = flashHex.removePrefix("#")
-        AndroidColor.parseColor("#$clean")
-    } else null
+    // Face oval
+    val skinPaint = Paint().apply {
+        color = AndroidColor.rgb(225, 195, 175)
+        style = Paint.Style.FILL
+        isAntiAlias = true
+    }
+    canvas.drawOval(100f, 150f, 380f, 510f, skinPaint)
 
-    // Base skin tone
-    val facePaint = Paint().apply {
-        if (flashRgb != null) {
-            // Blend skin tone with screen flash reflection
-            val baseR = 190
-            val baseG = 150
-            val baseB = 130
-            val flashR = AndroidColor.red(flashRgb)
-            val flashG = AndroidColor.green(flashRgb)
-            val flashB = AndroidColor.blue(flashRgb)
-            color = AndroidColor.rgb(
-                (baseR * 0.75 + flashR * 0.25).toInt(),
-                (baseG * 0.75 + flashG * 0.25).toInt(),
-                (baseB * 0.75 + flashB * 0.25).toInt()
-            )
-        } else {
-            color = AndroidColor.rgb(190, 150, 130)
+    // Specular reflection highlight reflecting screen flash color
+    if (!flashColorHex.isNullOrBlank()) {
+        val parsed = try {
+            AndroidColor.parseColor(flashColorHex)
+        } catch (_: Exception) {
+            AndroidColor.GREEN
         }
-        style = Paint.Style.FILL
+        val reflectionPaint = Paint().apply {
+            color = parsed
+            style = Paint.Style.FILL
+            alpha = 110
+            isAntiAlias = true
+        }
+        // Forehead and cheek reflections
+        canvas.drawOval(190f, 210f, 290f, 270f, reflectionPaint)
+        canvas.drawOval(150f, 320f, 210f, 360f, reflectionPaint)
     }
-
-    // Draw face oval
-    canvas.drawOval(
-        100f, 140f, 380f, 500f,
-        facePaint
-    )
-
-    // Eyes
-    val eyePaint = Paint().apply {
-        color = AndroidColor.rgb(40, 30, 30)
-        style = Paint.Style.FILL
-    }
-    canvas.drawCircle(190f, 290f, 14f, eyePaint)
-    canvas.drawCircle(290f, 290f, 14f, eyePaint)
-
-    // Mouth
-    val mouthPaint = Paint().apply {
-        color = AndroidColor.rgb(150, 60, 60)
-        strokeWidth = 6f
-        style = Paint.Style.STROKE
-    }
-    canvas.drawLine(210f, 420f, 270f, 420f, mouthPaint)
 
     val stream = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
     return stream.toByteArray()
 }

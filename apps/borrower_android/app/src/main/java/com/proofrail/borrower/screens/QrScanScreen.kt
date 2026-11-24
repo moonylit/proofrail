@@ -1,12 +1,14 @@
 package com.proofrail.borrower.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.view.ViewGroup
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,12 +23,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -52,13 +58,21 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import com.proofrail.borrower.network.GatewayApi
+import com.proofrail.borrower.ui.components.InstitutionalCard
+import com.proofrail.borrower.ui.components.PrimaryObsidianButton
+import com.proofrail.borrower.ui.components.SecondaryOutlineButton
+import com.proofrail.borrower.ui.components.StatusBadge
+import com.proofrail.borrower.ui.components.VerificationStepper
 import com.proofrail.borrower.ui.theme.BackgroundCanvas
 import com.proofrail.borrower.ui.theme.BorderHairline
 import com.proofrail.borrower.ui.theme.CodeLabel
 import com.proofrail.borrower.ui.theme.PrimaryButton
 import com.proofrail.borrower.ui.theme.PrimaryButtonText
 import com.proofrail.borrower.ui.theme.StatusCrimson
+import com.proofrail.borrower.ui.theme.StatusCrimsonBg
 import com.proofrail.borrower.ui.theme.StatusEmerald
+import com.proofrail.borrower.ui.theme.StatusEmeraldBg
 import com.proofrail.borrower.ui.theme.SurfaceCard
 import com.proofrail.borrower.ui.theme.TextPrimary
 import com.proofrail.borrower.ui.theme.TextSecondary
@@ -117,14 +131,23 @@ fun QrScanScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val prefs = remember { context.getSharedPreferences("proofrail_prefs", Context.MODE_PRIVATE) }
+    val initialGatewayUrl = remember {
+        prefs.getString("last_gateway_url", "http://10.0.2.2:4000") ?: "http://10.0.2.2:4000"
+    }
 
     var isManualEntry by remember { mutableStateOf(false) }
-    var manualGatewayUrl by remember { mutableStateOf("http://10.0.2.2:4000") }
+    var manualGatewayUrl by remember { mutableStateOf(initialGatewayUrl) }
     var manualCaseId by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isProcessingQr by remember { mutableStateOf(false) }
 
-    val coroutineScope = rememberCoroutineScope()
+    // Health check test state
+    var isTestingHealth by remember { mutableStateOf(false) }
+    var healthTestResult by remember { mutableStateOf<String?>(null) }
+    var healthTestSuccess by remember { mutableStateOf<Boolean?>(null) }
 
     Column(
         modifier = Modifier
@@ -145,40 +168,39 @@ fun QrScanScreen(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Borrower Handshake",
+                    text = "Borrower Verification Terminal",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFFE4E4E7).copy(alpha = 0.5f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "STEP 1 OF 3",
-                    style = CodeLabel.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = TextPrimary
-                )
-            }
+            StatusBadge(
+                text = "STEP 1 OF 3",
+                color = TextPrimary,
+                backgroundColor = Color(0xFFF4F4F5),
+                borderColor = BorderHairline
+            )
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Progress Stepper
+        VerificationStepper(currentStep = 1)
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Mode Selector Tab (Scan QR vs Manual Entry)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(SurfaceCard)
-                .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
                 .padding(3.dp)
         ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (!isManualEntry) PrimaryButton else Color.Transparent)
                     .clickable { isManualEntry = false }
                     .padding(vertical = 10.dp),
@@ -193,7 +215,7 @@ fun QrScanScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Scan QR",
+                        text = "Scan QR Code",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (!isManualEntry) PrimaryButtonText else TextSecondary
@@ -204,7 +226,7 @@ fun QrScanScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (isManualEntry) PrimaryButton else Color.Transparent)
                     .clickable { isManualEntry = true }
                     .padding(vertical = 10.dp),
@@ -219,7 +241,7 @@ fun QrScanScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Manual Entry",
+                        text = "Manual Pairing",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isManualEntry) PrimaryButtonText else TextSecondary
@@ -231,13 +253,13 @@ fun QrScanScreen(
         Spacer(modifier = Modifier.height(16.dp))
 
         if (!isManualEntry) {
-            // Live CameraX QR Scanner Box
+            // Live CameraX QR Scanner Box with Dimmed Scrim and White Corner Brackets
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -279,6 +301,9 @@ fun QrScanScreen(
                                                             val parsed = QrPayloadParser.parse(raw)
                                                             if (parsed != null && !isProcessingQr) {
                                                                 isProcessingQr = true
+                                                                prefs.edit()
+                                                                    .putString("last_gateway_url", parsed.gatewayUrl)
+                                                                    .apply()
                                                                 coroutineScope.launch {
                                                                     onHandshakeSuccess(parsed)
                                                                 }
@@ -314,18 +339,39 @@ fun QrScanScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Reticle targeting frame
+                // 260dp Center Target Frame with Crisp 4dp White Corner Brackets
                 Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .border(2.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
-                )
+                    modifier = Modifier.size(260.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = 4.dp.toPx()
+                        val cornerLen = 28.dp.toPx()
+                        val color = Color.White
+
+                        // Top-Left corner
+                        drawLine(color, Offset(0f, 0f), Offset(cornerLen, 0f), strokeWidth = stroke)
+                        drawLine(color, Offset(0f, 0f), Offset(0f, cornerLen), strokeWidth = stroke)
+
+                        // Top-Right corner
+                        drawLine(color, Offset(size.width, 0f), Offset(size.width - cornerLen, 0f), strokeWidth = stroke)
+                        drawLine(color, Offset(size.width, 0f), Offset(size.width, cornerLen), strokeWidth = stroke)
+
+                        // Bottom-Left corner
+                        drawLine(color, Offset(0f, size.height), Offset(cornerLen, size.height), strokeWidth = stroke)
+                        drawLine(color, Offset(0f, size.height), Offset(0f, size.height - cornerLen), strokeWidth = stroke)
+
+                        // Bottom-Right corner
+                        drawLine(color, Offset(size.width, size.height), Offset(size.width - cornerLen, size.height), strokeWidth = stroke)
+                        drawLine(color, Offset(size.width, size.height), Offset(size.width, size.height - cornerLen), strokeWidth = stroke)
+                    }
+                }
 
                 if (isProcessingQr) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.6f)),
+                            .background(Color.Black.copy(alpha = 0.65f)),
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = StatusEmerald, strokeWidth = 2.dp)
@@ -335,31 +381,28 @@ fun QrScanScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Point camera at the verification QR code shown on the Lender Dashboard.",
+                text = "Align camera with the handshake QR code displayed on the Lender Dashboard.",
                 fontSize = 12.sp,
                 color = TextSecondary,
                 lineHeight = 16.sp
             )
         } else {
-            // Manual Gateway URL & Case ID Entry Card
-            Column(
+            // Manual Pairing Card
+            val scrollState = rememberScrollState()
+            InstitutionalCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(SurfaceCard)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.Center
+                    .verticalScroll(scrollState)
             ) {
                 Text(
-                    text = "Manual Handshake",
+                    text = "Manual Gateway Pairing",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
                     color = TextPrimary
                 )
                 Text(
-                    text = "Enter the gateway URL and case identifier directly if running in emulator.",
+                    text = "Specify gateway address and loan case identifier directly.",
                     fontSize = 12.sp,
                     color = TextSecondary,
                     modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
@@ -367,12 +410,16 @@ fun QrScanScreen(
 
                 Text(
                     text = "GATEWAY URL",
-                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary)
+                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 OutlinedTextField(
                     value = manualGatewayUrl,
-                    onValueChange = { manualGatewayUrl = it },
+                    onValueChange = {
+                        manualGatewayUrl = it
+                        healthTestResult = null
+                        healthTestSuccess = null
+                    },
                     singleLine = true,
                     textStyle = CodeLabel,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -382,17 +429,65 @@ fun QrScanScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Test Connection Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SecondaryOutlineButton(
+                        text = if (isTestingHealth) "Testing..." else "Test Connection",
+                        onClick = {
+                            coroutineScope.launch {
+                                isTestingHealth = true
+                                healthTestResult = null
+                                healthTestSuccess = null
+                                val res = GatewayApi.checkHealth(manualGatewayUrl)
+                                res.onSuccess { elapsedMs ->
+                                    healthTestSuccess = true
+                                    healthTestResult = "CONNECTED • ${elapsedMs}ms"
+                                }.onFailure { exc ->
+                                    healthTestSuccess = false
+                                    healthTestResult = "UNREACHABLE (${exc.message ?: "Failed"})"
+                                }
+                                isTestingHealth = false
+                            }
+                        },
+                        isLoading = isTestingHealth,
+                        leadingIcon = Icons.Default.NetworkCheck,
+                        modifier = Modifier.width(160.dp)
+                    )
+
+                    if (healthTestResult != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StatusBadge(
+                            text = healthTestResult ?: "",
+                            color = if (healthTestSuccess == true) StatusEmerald else StatusCrimson,
+                            backgroundColor = if (healthTestSuccess == true) StatusEmeraldBg else StatusCrimsonBg,
+                            borderColor = if (healthTestSuccess == true) StatusEmerald.copy(alpha = 0.3f) else StatusCrimson.copy(alpha = 0.3f)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = "CASE ID (UUID)",
-                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary)
+                    style = CodeLabel.copy(fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 OutlinedTextField(
                     value = manualCaseId,
                     onValueChange = { manualCaseId = it },
-                    placeholder = { Text("e.g. d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0", style = CodeLabel, color = Color.Gray) },
+                    placeholder = {
+                        Text(
+                            "e.g. d3b07384-d113-46fb-a0ef-2fcb0fa8ffb0",
+                            style = CodeLabel,
+                            color = Color.Gray
+                        )
+                    },
                     singleLine = true,
                     textStyle = CodeLabel,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -404,48 +499,48 @@ fun QrScanScreen(
 
                 if (errorMessage != null) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = errorMessage ?: "",
-                        fontSize = 12.sp,
-                        color = StatusCrimson
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = StatusCrimson,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = errorMessage ?: "",
+                            fontSize = 12.sp,
+                            color = StatusCrimson
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                Button(
+                PrimaryObsidianButton(
+                    text = "Connect to Case Session",
                     onClick = {
-                        val trimmedUrl = manualGatewayUrl.trim()
+                        val normalizedUrl = GatewayApi.normalizeGatewayUrl(manualGatewayUrl)
                         val trimmedCase = manualCaseId.trim()
-                        if (trimmedUrl.isBlank() || trimmedCase.isBlank()) {
+                        if (normalizedUrl.isBlank() || trimmedCase.isBlank()) {
                             errorMessage = "Please enter both Gateway URL and Case ID."
-                            return@Button
+                            return@PrimaryObsidianButton
                         }
                         errorMessage = null
+
+                        // Persist last valid URL in SharedPreferences
+                        prefs.edit().putString("last_gateway_url", normalizedUrl).apply()
+
                         onHandshakeSuccess(
                             QrPayloadResult(
-                                gatewayUrl = trimmedUrl,
+                                gatewayUrl = normalizedUrl,
                                 caseId = trimmedCase,
                                 flashChallenge = listOf("#00FF00", "#0066FF", "#FF00AA"),
                                 expiresAt = null
                             )
                         )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryButton,
-                        contentColor = PrimaryButtonText
-                    ),
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Text(
-                        text = "Connect to Case",
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp
-                    )
-                }
+                    }
+                )
             }
         }
     }

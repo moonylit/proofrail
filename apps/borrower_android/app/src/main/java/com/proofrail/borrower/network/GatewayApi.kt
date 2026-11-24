@@ -53,6 +53,21 @@ data class CaseDetails(
     val flashChallenge: List<String>
 )
 
+data class CaseStatusSnapshot(
+    val caseId: String,
+    val borrowerName: String,
+    val status: String,
+    val verdict: String?,
+    val riskScore: Double?,
+    val lenderDecision: String?,
+    val decisionReason: String?,
+    val pdfAnalyzed: Boolean,
+    val idMasked: Boolean,
+    val livenessVerified: Boolean,
+    val trustTokenSignature: String?,
+    val trustTokenFingerprint: String?
+)
+
 object GatewayApi {
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -60,8 +75,126 @@ object GatewayApi {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Normalizes a raw gateway URL string:
+     * - Trims surrounding whitespace
+     * - Adds "http://" scheme if missing
+     * - Removes trailing slashes
+     */
+    fun normalizeGatewayUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            "http://$trimmed"
+        } else {
+            trimmed
+        }
+        return withScheme.trimEnd('/')
+    }
+
     private fun normalizeUrl(url: String): String {
-        return url.trim().trimEnd('/')
+        return normalizeGatewayUrl(url)
+    }
+
+    /**
+     * Checks gateway connectivity by pinging GET /health.
+     * Returns elapsed round-trip time in milliseconds on success.
+     */
+    suspend fun checkHealth(gatewayUrl: String): Result<Long> = withContext(Dispatchers.IO) {
+        val normalized = normalizeGatewayUrl(gatewayUrl)
+        if (normalized.isBlank()) {
+            return@withContext Result.failure(IOException("Gateway URL is empty"))
+        }
+
+        try {
+            val start = System.currentTimeMillis()
+            val request = Request.Builder()
+                .url("$normalized/health")
+                .get()
+                .build()
+
+            val response = client.newCall(request).execute()
+            val elapsed = System.currentTimeMillis() - start
+
+            if (response.isSuccessful) {
+                Result.success(elapsed)
+            } else {
+                Result.failure(IOException("Gateway returned HTTP ${response.code}"))
+            }
+        } catch (e: Exception) {
+            Result.failure(IOException("Failed to connect to gateway: ${e.message}", e))
+        }
+    }
+
+    /**
+     * Parses a raw JSON string of a Case into a CaseStatusSnapshot.
+     */
+    fun parseCaseStatus(jsonString: String): CaseStatusSnapshot {
+        val json = JSONObject(jsonString)
+        val caseId = json.getString("id")
+        val borrowerName = json.optString("borrower_name", "")
+        val status = json.optString("status", "PENDING")
+        val verdict = if (json.has("verdict") && !json.isNull("verdict")) json.getString("verdict") else null
+        val riskScore = if (json.has("composite_score") && !json.isNull("composite_score")) json.getDouble("composite_score") else null
+        val lenderDecision = if (json.has("final_decision") && !json.isNull("final_decision")) json.getString("final_decision") else null
+        val decisionReason = if (json.has("decision_reason") && !json.isNull("decision_reason")) json.getString("decision_reason") else null
+
+        val pdfAnalyzed = json.has("pdf_report") && !json.isNull("pdf_report")
+        val idMasked = json.has("id_report") && !json.isNull("id_report")
+        val livenessVerified = json.has("liveness_report") && !json.isNull("liveness_report")
+
+        val trustTokenObj = json.optJSONObject("trust_token")
+        val signature = trustTokenObj?.optString("signature")?.takeIf { it.isNotBlank() }
+        val publicKey = trustTokenObj?.optString("public_key")?.takeIf { it.isNotBlank() }
+        val fingerprint = signature?.let {
+            if (it.length > 16) "${it.take(8)}...${it.takeLast(8)}" else it
+        } ?: publicKey?.let {
+            if (it.length > 16) "${it.take(8)}...${it.takeLast(8)}" else it
+        }
+
+        return CaseStatusSnapshot(
+            caseId = caseId,
+            borrowerName = borrowerName,
+            status = status,
+            verdict = verdict,
+            riskScore = riskScore,
+            lenderDecision = lenderDecision,
+            decisionReason = decisionReason,
+            pdfAnalyzed = pdfAnalyzed,
+            idMasked = idMasked,
+            livenessVerified = livenessVerified,
+            trustTokenSignature = signature,
+            trustTokenFingerprint = fingerprint
+        )
+    }
+
+    /**
+     * Retrieves current Case status snapshot from Rust Gateway (/cases/:id).
+     */
+    suspend fun getCaseStatus(
+        gatewayUrl: String,
+        caseId: String
+    ): Result<CaseStatusSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            val url = "${normalizeGatewayUrl(gatewayUrl)}/cases/$caseId"
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .build()
+
+            val response = client.newCall(request).execute()
+            val responseBody = response.body?.string().orEmpty()
+
+            if (!response.isSuccessful) {
+                return@withContext Result.failure(IOException("HTTP ${response.code}: $responseBody"))
+            }
+
+            Result.success(parseCaseStatus(responseBody))
+        } catch (e: Exception) {
+            Result.failure(IOException("Failed to get case status: ${e.message}", e))
+        }
     }
 
     /**
