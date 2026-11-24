@@ -1,10 +1,12 @@
 """Deterministic sample generator for ProofRail demo and testing."""
 
+import io
 import os
 from pathlib import Path
 from typing import Tuple
 
 import fitz  # PyMuPDF
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -369,14 +371,79 @@ def generate_sample_dummy_id(output_path: Path) -> Path:
     return output_path
 
 
-def generate_all_fixtures() -> Tuple[Path, Path, Path]:
-    """Generate all three fixtures in the generated directory."""
+def generate_whiteout_tampered_statement(clean_pdf_path: Path, output_path: Path) -> Path:
+    """
+    Generate statement with an opaque white rectangle placed over a salary figure
+    and a second text layer written on top, saved as a valid incremental %%EOF update.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    import shutil
+    shutil.copy(clean_pdf_path, output_path)
+
+    doc = fitz.open(output_path)
+    page = doc[0]
+
+    # Find the salary credit text coordinates
+    text_instances = page.search_for("42,000.00")
+    if text_instances:
+        target_rect = text_instances[0]
+        white_rect = fitz.Rect(target_rect.x0 - 2, target_rect.y0 - 2, target_rect.x1 + 2, target_rect.y1 + 2)
+    else:
+        white_rect = fitz.Rect(430, 240, 510, 260)
+
+    # 1. Draw opaque whiteout rectangle
+    page.draw_rect(white_rect, color=(1, 1, 1), fill=(1, 1, 1))
+
+    # 2. Insert new text layer over the whiteout patch
+    page.insert_text(
+        fitz.Point(white_rect.x0 + 2, white_rect.y1 - 2),
+        "142,000.00",
+        fontsize=8,
+        fontname="helv",
+        color=(0.06, 0.09, 0.16),
+    )
+
+    # 3. Save as valid incremental PDF revision with a second %%EOF marker and /Prev pointer
+    doc.save(output_path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+    doc.close()
+    return output_path
+
+
+def generate_tampered_dummy_id(sample_id_path: Path, output_path: Path) -> Path:
+    """
+    Generate fictional demo ID card with a spliced portrait photo patch
+    and Adobe Photoshop metadata tag.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    base_image = Image.open(sample_id_path).convert("RGB")
+
+    # Spliced portrait replacement with distinct high-frequency texture (splicing anomaly)
+    crop_box = (60, 150, 210, 340)
+    np.random.seed(42)
+    noise = np.random.randint(40, 220, (190, 150, 3), dtype=np.uint8)
+    noisy_face = Image.fromarray(noise)
+    base_image.paste(noisy_face, (60, 150))
+
+    from PIL.PngImagePlugin import PngInfo
+
+    png_info = PngInfo()
+    png_info.add_text("Software", "Adobe Photoshop 2024 (Windows)")
+    png_info.add_text("DocumentID", "adobe:docid:photoshop:99a1b2c3-4d5e-6f7a-8b9c-0d1e2f3a4b5c")
+
+    base_image.save(output_path, format="PNG", pnginfo=png_info)
+    return output_path
+
+
+def generate_all_fixtures() -> Tuple[Path, Path, Path, Path, Path]:
+    """Generate all five fixtures in the generated directory."""
     clean_pdf = generate_clean_statement(OUTPUT_DIR / "clean_statement.pdf")
     tampered_pdf = generate_tampered_statement(clean_pdf, OUTPUT_DIR / "tampered_statement.pdf")
     dummy_id = generate_sample_dummy_id(OUTPUT_DIR / "sample_dummy_id.png")
-    return clean_pdf, tampered_pdf, dummy_id
+    whiteout_pdf = generate_whiteout_tampered_statement(clean_pdf, OUTPUT_DIR / "whiteout_tampered_statement.pdf")
+    tampered_id = generate_tampered_dummy_id(dummy_id, OUTPUT_DIR / "tampered_dummy_id.png")
+    return clean_pdf, tampered_pdf, dummy_id, whiteout_pdf, tampered_id
 
 
 if __name__ == "__main__":
-    c, t, i = generate_all_fixtures()
-    print(f"Generated fixtures:\nClean: {c}\nTampered: {t}\nID: {i}")
+    c, t, i, w, ti = generate_all_fixtures()
+    print(f"Generated fixtures:\nClean: {c}\nTampered: {t}\nID: {i}\nWhiteout: {w}\nTampered ID: {ti}")

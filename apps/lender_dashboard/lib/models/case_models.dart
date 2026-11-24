@@ -304,6 +304,32 @@ class BalanceAuditRow {
       };
 }
 
+class ScoreSignal {
+  final String signal;
+  final double points;
+  final String detail;
+
+  ScoreSignal({
+    required this.signal,
+    required this.points,
+    required this.detail,
+  });
+
+  factory ScoreSignal.fromJson(Map<String, dynamic> json) {
+    return ScoreSignal(
+      signal: json['signal'] as String? ?? '',
+      points: (json['points'] as num?)?.toDouble() ?? 0.0,
+      detail: json['detail'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'signal': signal,
+        'points': points,
+        'detail': detail,
+      };
+}
+
 class ForensicPdfReport {
   final String caseId;
   final String fileName;
@@ -318,6 +344,11 @@ class ForensicPdfReport {
   final double riskScore;
   final String? verdict;
   final List<String>? reasons;
+  final bool? incrementalEditsDetected;
+  final int? eofCount;
+  final bool? whiteoutDetected;
+  final bool? repeatSubmission;
+  final List<String>? matchedCaseIds;
 
   ForensicPdfReport({
     required this.caseId,
@@ -333,6 +364,11 @@ class ForensicPdfReport {
     required this.riskScore,
     this.verdict,
     this.reasons,
+    this.incrementalEditsDetected,
+    this.eofCount,
+    this.whiteoutDetected,
+    this.repeatSubmission,
+    this.matchedCaseIds,
   });
 
   factory ForensicPdfReport.fromJson(Map<String, dynamic> json) {
@@ -361,6 +397,13 @@ class ForensicPdfReport {
       reasons: (json['reasons'] as List<dynamic>?)
           ?.map((e) => e.toString())
           .toList(),
+      incrementalEditsDetected: json['incremental_edits_detected'] as bool?,
+      eofCount: (json['eof_count'] as num?)?.toInt(),
+      whiteoutDetected: json['whiteout_detected'] as bool?,
+      repeatSubmission: json['repeat_submission'] as bool?,
+      matchedCaseIds: (json['matched_case_ids'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
     );
   }
 
@@ -378,6 +421,12 @@ class ForensicPdfReport {
         'risk_score': riskScore,
         if (verdict != null) 'verdict': verdict,
         if (reasons != null) 'reasons': reasons,
+        if (incrementalEditsDetected != null)
+          'incremental_edits_detected': incrementalEditsDetected,
+        if (eofCount != null) 'eof_count': eofCount,
+        if (whiteoutDetected != null) 'whiteout_detected': whiteoutDetected,
+        if (repeatSubmission != null) 'repeat_submission': repeatSubmission,
+        if (matchedCaseIds != null) 'matched_case_ids': matchedCaseIds,
       };
 }
 
@@ -391,6 +440,9 @@ class LivenessReport {
   final double riskScore;
   final String? verdict;
   final List<String>? reasons;
+  final double? moireScore;
+  final bool? motionDetected;
+  final List<String>? antiSpoofNotes;
 
   LivenessReport({
     required this.caseId,
@@ -402,6 +454,9 @@ class LivenessReport {
     required this.riskScore,
     this.verdict,
     this.reasons,
+    this.moireScore,
+    this.motionDetected,
+    this.antiSpoofNotes,
   });
 
   factory LivenessReport.fromJson(Map<String, dynamic> json) {
@@ -424,6 +479,11 @@ class LivenessReport {
       reasons: (json['reasons'] as List<dynamic>?)
           ?.map((e) => e.toString())
           .toList(),
+      moireScore: (json['moire_score'] as num?)?.toDouble(),
+      motionDetected: json['motion_detected'] as bool?,
+      antiSpoofNotes: (json['anti_spoof_notes'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
     );
   }
 
@@ -437,6 +497,9 @@ class LivenessReport {
         'risk_score': riskScore,
         if (verdict != null) 'verdict': verdict,
         if (reasons != null) 'reasons': reasons,
+        if (moireScore != null) 'moire_score': moireScore,
+        if (motionDetected != null) 'motion_detected': motionDetected,
+        if (antiSpoofNotes != null) 'anti_spoof_notes': antiSpoofNotes,
       };
 }
 
@@ -446,6 +509,15 @@ class IdMaskingReport {
   final bool dpdpCompliant;
   final List<String> maskedAttributes;
   final bool facePreserved;
+  final List<String>? softwareFlags;
+  final double? elaScore;
+  final int? suspiciousBlocksCount;
+  final double? dpdpMaskedAreaPct;
+  final String? verdict;
+  final List<String>? reasons;
+  final String? elaHeatmapBase64;
+  final bool? repeatSubmission;
+  final List<String>? matchedCaseIds;
 
   IdMaskingReport({
     required this.caseId,
@@ -453,6 +525,15 @@ class IdMaskingReport {
     required this.dpdpCompliant,
     required this.maskedAttributes,
     required this.facePreserved,
+    this.softwareFlags,
+    this.elaScore,
+    this.suspiciousBlocksCount,
+    this.dpdpMaskedAreaPct,
+    this.verdict,
+    this.reasons,
+    this.elaHeatmapBase64,
+    this.repeatSubmission,
+    this.matchedCaseIds,
   });
 
   factory IdMaskingReport.fromJson(Map<String, dynamic> json) {
@@ -465,6 +546,21 @@ class IdMaskingReport {
               .toList() ??
           [],
       facePreserved: json['face_preserved'] as bool? ?? true,
+      softwareFlags: (json['software_flags'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
+      elaScore: (json['ela_score'] as num?)?.toDouble(),
+      suspiciousBlocksCount: (json['suspicious_blocks_count'] as num?)?.toInt(),
+      dpdpMaskedAreaPct: (json['dpdp_masked_area_pct'] as num?)?.toDouble(),
+      verdict: json['verdict'] as String?,
+      reasons: (json['reasons'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
+      elaHeatmapBase64: json['ela_heatmap_base64'] as String?,
+      repeatSubmission: json['repeat_submission'] as bool?,
+      matchedCaseIds: (json['matched_case_ids'] as List<dynamic>?)
+          ?.map((e) => e.toString())
+          .toList(),
     );
   }
 
@@ -474,6 +570,17 @@ class IdMaskingReport {
         'dpdp_compliant': dpdpCompliant,
         'masked_attributes': maskedAttributes,
         'face_preserved': facePreserved,
+        if (softwareFlags != null) 'software_flags': softwareFlags,
+        if (elaScore != null) 'ela_score': elaScore,
+        if (suspiciousBlocksCount != null)
+          'suspicious_blocks_count': suspiciousBlocksCount,
+        if (dpdpMaskedAreaPct != null)
+          'dpdp_masked_area_pct': dpdpMaskedAreaPct,
+        if (verdict != null) 'verdict': verdict,
+        if (reasons != null) 'reasons': reasons,
+        if (elaHeatmapBase64 != null) 'ela_heatmap_base64': elaHeatmapBase64,
+        if (repeatSubmission != null) 'repeat_submission': repeatSubmission,
+        if (matchedCaseIds != null) 'matched_case_ids': matchedCaseIds,
       };
 }
 
@@ -759,6 +866,7 @@ class Case {
   final LivenessReport? livenessReport;
   final IdMaskingReport? idReport;
   final TrustToken? trustToken;
+  final List<ScoreSignal> scoreBreakdown;
 
   Case({
     required this.id,
@@ -777,6 +885,7 @@ class Case {
     this.livenessReport,
     this.idReport,
     this.trustToken,
+    this.scoreBreakdown = const [],
   });
 
   factory Case.fromJson(Map<String, dynamic> json) {
@@ -809,6 +918,10 @@ class Case {
       trustToken: json['trust_token'] != null
           ? TrustToken.fromJson(json['trust_token'] as Map<String, dynamic>)
           : null,
+      scoreBreakdown: (json['score_breakdown'] as List<dynamic>?)
+              ?.map((e) => ScoreSignal.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
     );
   }
 
@@ -831,6 +944,8 @@ class Case {
         if (livenessReport != null) 'liveness_report': livenessReport!.toJson(),
         if (idReport != null) 'id_report': idReport!.toJson(),
         if (trustToken != null) 'trust_token': trustToken!.toJson(),
+        if (scoreBreakdown.isNotEmpty)
+          'score_breakdown': scoreBreakdown.map((e) => e.toJson()).toList(),
       };
 
   Case copyWith({
@@ -850,6 +965,7 @@ class Case {
     LivenessReport? livenessReport,
     IdMaskingReport? idReport,
     TrustToken? trustToken,
+    List<ScoreSignal>? scoreBreakdown,
   }) {
     return Case(
       id: id ?? this.id,
@@ -868,6 +984,7 @@ class Case {
       livenessReport: livenessReport ?? this.livenessReport,
       idReport: idReport ?? this.idReport,
       trustToken: trustToken ?? this.trustToken,
+      scoreBreakdown: scoreBreakdown ?? this.scoreBreakdown,
     );
   }
 }

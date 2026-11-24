@@ -1,7 +1,7 @@
 """ProofRail Python Forensics Worker Service.
 
 Stateless microservice exposing PDF X-Ray analysis, running-balance math auditing,
-and color-flash reflection liveness verification.
+color-flash reflection liveness verification, and ID Error Level Analysis (ELA).
 """
 
 import io
@@ -14,13 +14,14 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from services.forensics.engines.id_forensics import analyze_id_document
 from services.forensics.engines.liveness import verify_color_flash_liveness
 from services.forensics.engines.pdf_xray import analyze_pdf_document
 
 app = FastAPI(
     title="ProofRail Forensics Compute Worker",
-    version="1.0.0",
-    description="Stateless PDF X-Ray, running balance math auditing, and color-flash liveness verification engine.",
+    version="2.0.0",
+    description="Stateless PDF X-Ray, running balance math auditing, color-flash liveness, and ID ELA forgery engine.",
 )
 
 app.add_middleware(
@@ -50,7 +51,8 @@ async def analyze_pdf_endpoint(
 ):
     """
     Forensically analyze bank statement PDF.
-    Extracts metadata anomalies, font outliers, and audits running balance math.
+    Extracts metadata anomalies, font outliers, byte-level incremental edits,
+    whiteout vector layers, and audits running balance math.
     """
     if not file.filename:
         raise HTTPException(
@@ -88,6 +90,36 @@ async def analyze_pdf_endpoint(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Failed to parse and audit PDF document: {str(e)}",
+        )
+
+
+@app.post("/internal/analyze/id")
+async def analyze_id_endpoint(
+    case_id: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """
+    Forensically analyze ID card image for software editing signatures,
+    splicing anomalies, and Error Level Analysis (ELA) while safely
+    ignoring intentional on-device DPDP black redaction blocks.
+    """
+    content = await file.read()
+    if not content or len(content) < 32:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded ID image content is empty or corrupt.",
+        )
+
+    try:
+        report = analyze_id_document(
+            image_bytes=content,
+            case_id=case_id,
+        )
+        return report
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Failed to analyze ID image: {str(e)}",
         )
 
 
@@ -163,7 +195,6 @@ async def analyze_liveness_endpoint(
         if zipfile.is_zipfile(io.BytesIO(frames_bytes)):
             extracted_frames = _extract_frames_from_zip(frames_bytes)
         else:
-            # Single image uploaded as baseline
             extracted_frames = [frames_bytes]
     elif video is not None:
         video_bytes = await video.read()

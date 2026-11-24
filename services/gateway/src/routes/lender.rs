@@ -86,6 +86,7 @@ pub async fn create_case(
         liveness_report: None,
         id_report: None,
         trust_token: None,
+        score_breakdown: vec![],
     };
 
     db::insert_case(&state.db, &case)
@@ -257,6 +258,19 @@ pub async fn load_sample(
                 let static_url = format!("/static/{}", img_filename);
                 report.annotated_pages.push(static_url);
             }
+        }
+    }
+
+    // Cross-case duplicate hash check on loaded sample bank statement
+    let matched_cases = db::find_duplicate_hash_cases(&state.db, &case_id, &report.sha256).await.unwrap_or_default();
+    if !matched_cases.is_empty() {
+        report.repeat_submission = Some(true);
+        report.matched_case_ids = Some(matched_cases.clone());
+        let reason_msg = format!("REPEAT DOCUMENT HASH DETECTED ACROSS PRIOR CASE {}", matched_cases.join(", "));
+        if let Some(ref mut reasons) = report.reasons {
+            reasons.push(reason_msg);
+        } else {
+            report.reasons = Some(vec![reason_msg]);
         }
     }
 

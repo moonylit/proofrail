@@ -151,6 +151,7 @@ mod tests {
             issued_at: "2026-11-24T12:00:00Z".to_string(),
             verdict: RiskVerdict::Allow,
             composite_score: 5.0,
+            score_breakdown: vec![],
             checks: TrustTokenChecks {
                 pdf_forensics: PdfForensicsCheck {
                     status: CheckStatus::Passed,

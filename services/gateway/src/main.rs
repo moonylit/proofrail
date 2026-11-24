@@ -153,6 +153,7 @@ mod tests {
             liveness_report: None,
             id_report: None,
             trust_token: None,
+            score_breakdown: vec![],
         };
 
         db::insert_case(&pool, &case).await.expect("insert_case failed");
@@ -168,6 +169,31 @@ mod tests {
         let after_decision = db::get_case(&pool, &case_id).await.expect("get_case failed").expect("case not found");
         assert_eq!(after_decision.status, CaseStatus::Approved);
         assert_eq!(after_decision.final_decision, Some(LenderDecision::Approve));
+
+        // Test cross-case duplicate hash detection
+        let report_data = serde_json::json!({
+            "sha256": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+            "tampering_detected": false,
+        });
+        db::save_forensic_report(&pool, &case_id, "PDF", &report_data).await.expect("save report failed");
+
+        let dupes_for_other_case = db::find_duplicate_hash_cases(
+            &pool,
+            "other-case-999",
+            "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+        )
+        .await
+        .expect("find duplicate hash failed");
+        assert_eq!(dupes_for_other_case, vec![case_id.clone()]);
+
+        let dupes_for_same_case = db::find_duplicate_hash_cases(
+            &pool,
+            &case_id,
+            "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+        )
+        .await
+        .expect("find duplicate hash failed");
+        assert!(dupes_for_same_case.is_empty());
 
         let _ = fs::remove_dir_all(temp_dir);
     }

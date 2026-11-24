@@ -69,6 +69,103 @@ def inspect_metadata(doc: fitz.Document) -> Dict[str, Any]:
     }
 
 
+def scan_incremental_revisions(pdf_bytes: bytes) -> Dict[str, Any]:
+    """
+    Inspect raw PDF bytes for total %%EOF markers and /Prev xref table pointers.
+    Detects post-creation appended edits even when metadata was erased.
+    """
+    eof_matches = list(re.finditer(rb"%%EOF", pdf_bytes))
+    eof_count = len(eof_matches)
+
+    prev_matches = list(re.finditer(rb"/Prev\s+(\d+)", pdf_bytes))
+    has_prev = len(prev_matches) > 0
+
+    incremental_edits_detected = eof_count > 1 or has_prev
+    flags: List[str] = []
+    if incremental_edits_detected:
+        flags.append(
+            f"Incremental revision detected: PDF contains {eof_count} %%EOF markers and {len(prev_matches)} /Prev pointer(s) (indicates post-creation edits)"
+        )
+
+    return {
+        "incremental_edits_detected": incremental_edits_detected,
+        "eof_count": eof_count,
+        "prev_pointers_count": len(prev_matches),
+        "flags": flags,
+    }
+
+
+def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], bool]:
+    """
+    Detect opaque white/light-filled rectangles placed over/behind monetary text spans,
+    as well as stacked/overlapping text spans sharing the same coordinates.
+    """
+    whiteout_bboxes: List[Dict[str, Any]] = []
+
+    for page_idx, page in enumerate(doc):
+        # 1. Collect all numeric text spans on this page
+        text_spans: List[Dict[str, Any]] = []
+        page_dict = page.get_text("dict")
+        for block in page_dict.get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines", []):
+                for span in line.get("spans", []):
+                    text = span.get("text", "").strip()
+                    if not text:
+                        continue
+                    clean_text = text.replace(",", "").replace("INR", "").replace("₹", "").replace("$", "").strip()
+                    # Check if numeric
+                    if re.search(r"\d{2,}", clean_text):
+                        bbox = span.get("bbox", [0, 0, 0, 0])
+                        text_spans.append({
+                            "text": text,
+                            "bbox": bbox,
+                            "rect": fitz.Rect(bbox),
+                        })
+
+        # 2. Check vector drawings for white/near-white fill rectangles overlapping numeric text
+        drawings = page.get_drawings()
+        for dwg in drawings:
+            fill = dwg.get("fill")
+            if fill is not None and len(fill) >= 3:
+                # White or near pure white fill (e.g. >= 0.98), localized patch (not a full-width table banner)
+                is_white = all(c >= 0.98 for c in fill[:3])
+                if is_white:
+                    orig_dwg_rect = dwg.get("rect")
+                    if orig_dwg_rect and 10 <= orig_dwg_rect.width <= 250 and 5 <= orig_dwg_rect.height <= 60:
+                        for ts in text_spans:
+                            intersect = fitz.Rect(orig_dwg_rect) & fitz.Rect(ts["rect"])
+                            if not intersect.is_empty and intersect.get_area() > 0.3 * ts["rect"].get_area():
+                                whiteout_bboxes.append({
+                                    "page": page_idx + 1,
+                                    "bbox": [round(float(c), 2) for c in orig_dwg_rect],
+                                    "type": "WHITEOUT LAYER",
+                                    "label": "WHITEOUT LAYER",
+                                })
+                                break
+
+        # 3. Detect stacked / overlapping duplicate text spans
+        for i in range(len(text_spans)):
+            for j in range(i + 1, len(text_spans)):
+                r1 = fitz.Rect(text_spans[i]["rect"])
+                r2 = fitz.Rect(text_spans[j]["rect"])
+                inter = fitz.Rect(r1) & fitz.Rect(r2)
+                if not inter.is_empty:
+                    iou = inter.get_area() / max(r1.get_area() + r2.get_area() - inter.get_area(), 1e-5)
+                    if iou > 0.6 and text_spans[i]["text"] != text_spans[j]["text"]:
+                        union_rect = r1 | r2
+                        whiteout_bboxes.append({
+                            "page": page_idx + 1,
+                            "bbox": [round(float(c), 2) for c in union_rect],
+                            "type": "WHITEOUT LAYER",
+                            "label": "WHITEOUT LAYER",
+                        })
+
+    detected = len(whiteout_bboxes) > 0
+    return whiteout_bboxes, detected
+
+
 def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
     """
     Scan text spans for font name and size distribution.
@@ -84,7 +181,7 @@ def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
         text_dict = page.get_text("dict")
         blocks = text_dict.get("blocks", [])
         for block in blocks:
-            if block.get("type") != 0:  # Text block
+            if block.get("type") != 0:
                 continue
             for line in block.get("lines", []):
                 for span in line.get("spans", []):
@@ -113,10 +210,8 @@ def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str]:
     for span in spans_record:
         text = span["text"]
         cleaned_num = text.replace(",", "").replace("INR", "").replace("₹", "").replace("$", "").strip()
-        # If the span represents a monetary amount and differs from the dominant font family
         if amount_pattern.match(cleaned_num) and len(cleaned_num) >= 3:
             font_name = span["font_name"]
-            # Flag if font family prefix differs from dominant font
             dom_prefix = dominant_font.split("-")[0].split("+")[-1].lower()
             span_prefix = font_name.split("-")[0].split("+")[-1].lower()
             if dom_prefix not in span_prefix and span_prefix not in dom_prefix:
@@ -145,7 +240,6 @@ def render_annotated_page_png(
     red_color = (220, 38, 38)  # #DC2626
     white_color = (255, 255, 255)
 
-    # Use default bitmap font
     font = ImageFont.load_default()
 
     for item in flagged_bboxes:
@@ -175,7 +269,7 @@ def render_annotated_page_png(
 def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "statement.pdf") -> Dict[str, Any]:
     """
     Orchestrate full PDF forensics: metadata inspection, font anomaly detection,
-    and row-by-row running balance math audit.
+    running balance math audit, byte-level incremental revision check, and whiteout detection.
     """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     sha256_hash = compute_sha256(pdf_bytes)
@@ -189,6 +283,12 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
     # 3. Running balance math audit
     math_result = audit_running_balance(pdf_bytes)
 
+    # 4. Incremental revision / %%EOF scan
+    inc_result = scan_incremental_revisions(pdf_bytes)
+
+    # 5. Whiteout & hidden overlap vector layer detection
+    whiteout_bboxes, whiteout_detected = detect_whiteouts_and_overlaps(doc)
+
     # Consolidate all flagged boxes for annotation
     flagged_bboxes: List[Dict[str, Any]] = []
     for fo in font_outliers:
@@ -196,10 +296,11 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
             "page": fo["page"],
             "bbox": fo["bbox"],
             "type": "FONT OUTLIER",
-            "label": f"FONT OUTLIER ({fo['font_name']})"
+            "label": f"FONT OUTLIER ({fo['font_name']})",
         })
 
     flagged_bboxes.extend(math_result.get("flagged_bboxes", []))
+    flagged_bboxes.extend(whiteout_bboxes)
 
     # Determine which page to render (prefer page with anomalies, else page 0)
     target_page = 0
@@ -224,12 +325,29 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
 
     if not math_result["math_passed"]:
         risk_score += 50.0
-        reasons.append(f"Balance math audit failed on {math_result['failed_rows']} row(s) (Max discrepancy: INR {math_result['max_discrepancy']:,.2f})")
+        reasons.append(
+            f"Balance math audit failed on {math_result['failed_rows']} row(s) (Max discrepancy: INR {math_result['max_discrepancy']:,.2f})"
+        )
+
+    if inc_result["incremental_edits_detected"]:
+        risk_score += 35.0
+        reasons.extend(inc_result["flags"])
+
+    if whiteout_detected:
+        risk_score += 45.0
+        reasons.append(f"Whiteout / hidden text layer detected covering numeric values ({len(whiteout_bboxes)} layers)")
 
     risk_score = min(round(risk_score, 1), 100.0)
 
     # Determine verdict
-    if risk_score >= 60.0 or not math_result["math_passed"] or len(font_outliers) > 0:
+    has_tampering = (
+        not math_result["math_passed"]
+        or len(font_outliers) > 0
+        or inc_result["incremental_edits_detected"]
+        or whiteout_detected
+    )
+
+    if risk_score >= 60.0 or has_tampering:
         verdict = "BLOCK"
         tampering_detected = True
     elif risk_score >= 20.0 or not meta_result["passed"]:
@@ -254,4 +372,7 @@ def analyze_pdf_document(pdf_bytes: bytes, case_id: str, file_name: str = "state
         "verdict": verdict,
         "reasons": reasons,
         "dominant_font": dominant_font,
+        "incremental_edits_detected": inc_result["incremental_edits_detected"],
+        "eof_count": inc_result["eof_count"],
+        "whiteout_detected": whiteout_detected,
     }

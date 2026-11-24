@@ -93,6 +93,19 @@ pub async fn upload_bank_pdf(
         }
     }
 
+    // Cross-case duplicate hash check on uploaded bank statement
+    let matched_cases = db::find_duplicate_hash_cases(&state.db, &case_id, &report.sha256).await.unwrap_or_default();
+    if !matched_cases.is_empty() {
+        report.repeat_submission = Some(true);
+        report.matched_case_ids = Some(matched_cases.clone());
+        let reason_msg = format!("REPEAT DOCUMENT HASH DETECTED ACROSS PRIOR CASE {}", matched_cases.join(", "));
+        if let Some(ref mut reasons) = report.reasons {
+            reasons.push(reason_msg);
+        } else {
+            report.reasons = Some(vec![reason_msg]);
+        }
+    }
+
     let report_val = serde_json::to_value(&report)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
@@ -161,9 +174,10 @@ pub async fn upload_id_card(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
-    if case_opt.is_none() {
-        return Err((StatusCode::NOT_FOUND, Json(json!({"error": "Case not found"}))));
-    }
+    let existing_case = match case_opt {
+        Some(c) => c,
+        None => return Err((StatusCode::NOT_FOUND, Json(json!({"error": "Case not found"})))),
+    };
 
     let mut file_bytes = None;
     let mut masked_attrs_str = None;
@@ -192,15 +206,70 @@ pub async fn upload_id_card(
         vec!["AADHAAR_FIRST_8_DIGITS".to_string()]
     };
 
-    // Compute SHA-256
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let sha256_hash = hex::encode(hasher.finalize());
-
     // Save image to upload dir
     let img_filename = format!("{}_id_card.png", case_id);
     let img_path = state.upload_dir.join(&img_filename);
     let _ = fs::write(img_path, &bytes);
+
+    // Forward to Python worker for ID tampering / ELA / metadata analysis
+    let worker_url = format!("{}/internal/analyze/id", state.forensics_url);
+    let part = Part::bytes(bytes.to_vec())
+        .file_name(img_filename)
+        .mime_str("image/png")
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let form = Form::new()
+        .text("case_id", case_id.clone())
+        .part("file", part);
+
+    let worker_res = state.http_client.post(&worker_url).multipart(form).send().await;
+
+    let (sha256_hash, software_flags, ela_score, suspicious_blocks_count, dpdp_masked_area_pct, id_verdict, reasons, heatmap) =
+        match worker_res {
+            Ok(res) if res.status().is_success() => {
+                if let Ok(id_json) = res.json::<serde_json::Value>().await {
+                    let sha = id_json["sha256"].as_str().map(|s| s.to_string()).unwrap_or_else(|| {
+                        let mut hasher = Sha256::new();
+                        hasher.update(&bytes);
+                        hex::encode(hasher.finalize())
+                    });
+                    let sw_flags: Vec<String> = id_json["software_flags"]
+                        .as_array()
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let ela = id_json["ela_score"].as_f64();
+                    let blocks = id_json["suspicious_blocks_count"].as_i64();
+                    let pct = id_json["dpdp_masked_area_pct"].as_f64();
+                    let verd = id_json["verdict"].as_str().map(String::from);
+                    let r_list: Vec<String> = id_json["reasons"]
+                        .as_array()
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let hmap = id_json["ela_heatmap_base64"].as_str().map(String::from);
+                    (sha, Some(sw_flags), ela, blocks, pct, verd, Some(r_list), hmap)
+                } else {
+                    let mut hasher = Sha256::new();
+                    hasher.update(&bytes);
+                    (hex::encode(hasher.finalize()), None, None, None, None, None, None, None)
+                }
+            }
+            _ => {
+                let mut hasher = Sha256::new();
+                hasher.update(&bytes);
+                (hex::encode(hasher.finalize()), None, None, None, None, None, None, None)
+            }
+        };
+
+    // Check duplicate hash across cases
+    let matched_cases = db::find_duplicate_hash_cases(&state.db, &case_id, &sha256_hash).await.unwrap_or_default();
+    let (repeat_submission, matched_case_ids, final_reasons) = if !matched_cases.is_empty() {
+        let reason_msg = format!("REPEAT DOCUMENT HASH DETECTED ACROSS PRIOR CASE {}", matched_cases.join(", "));
+        let mut r = reasons.unwrap_or_default();
+        r.push(reason_msg);
+        (Some(true), Some(matched_cases), Some(r))
+    } else {
+        (None, None, reasons)
+    };
 
     let report = IdMaskingReport {
         case_id: case_id.clone(),
@@ -208,6 +277,15 @@ pub async fn upload_id_card(
         dpdp_compliant: true,
         masked_attributes,
         face_preserved: true,
+        software_flags,
+        ela_score,
+        suspicious_blocks_count,
+        dpdp_masked_area_pct,
+        verdict: id_verdict,
+        reasons: final_reasons,
+        ela_heatmap_base64: heatmap,
+        repeat_submission,
+        matched_case_ids,
     };
 
     let report_val = serde_json::to_value(&report)
@@ -221,10 +299,48 @@ pub async fn upload_id_card(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    // Issue updated Trust Token reflecting ID verification findings
+    let token_payload = verdict::create_trust_token_payload(
+        &case_id,
+        &existing_case.borrower_id,
+        existing_case.pdf_report.as_ref(),
+        existing_case.liveness_report.as_ref(),
+        Some(&report),
+    );
+
+    let token = state
+        .crypto
+        .sign_trust_token(token_payload.clone())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": format!("Failed to sign token: {}", e)}))))?;
+
+    db::save_trust_token(&state.db, &case_id, &token)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    db::update_case_verdict(
+        &state.db,
+        &case_id,
+        CaseStatus::VerdictReady,
+        token_payload.verdict,
+        token_payload.composite_score,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
     state.ws.broadcast(
         WebSocketEventType::IdMaskedUploaded,
         &case_id,
         report_val,
+    );
+
+    state.ws.broadcast(
+        WebSocketEventType::VerdictIssued,
+        &case_id,
+        json!({
+            "verdict": token.payload.verdict,
+            "composite_score": token.payload.composite_score,
+            "trust_token": token,
+        }),
     );
 
     Ok(Json(report))

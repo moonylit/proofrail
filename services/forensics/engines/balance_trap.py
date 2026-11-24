@@ -9,14 +9,31 @@ import pdfplumber
 
 
 def _parse_currency(val: Any) -> Optional[float]:
-    """Parse a currency string into a clean float value."""
+    """
+    Parse a currency string into a clean float value.
+    Supports standard and Indian comma grouping (e.g. 1,42,000.00 or 142,000.00),
+    optional INR/Rs./$ prefixes, and trailing or leading Cr/Dr indicators.
+    """
     if val is None:
         return None
-    s = str(val).strip().replace(",", "").replace("INR", "").replace("₹", "").replace("$", "")
+    s = str(val).strip()
     if not s or s == "-" or s.lower() == "nil":
         return None
+
+    # Check for Dr (debit) indicator
+    is_dr = bool(re.search(r"\bdr\b", s, re.IGNORECASE))
+
+    # Strip currency words and symbols
+    s = re.sub(r"(?i)\b(inr|rs\.?|cr|dr)\b", "", s)
+    s = s.replace("₹", "").replace("$", "").replace(",", "").strip()
+
+    # Extract numeric portion
+    match = re.search(r"[-+]?\d+(?:\.\d+)?", s)
+    if not match:
+        return None
     try:
-        return round(float(s), 2)
+        num = round(float(match.group()), 2)
+        return -abs(num) if is_dr and num > 0 else num
     except ValueError:
         return None
 
@@ -29,7 +46,10 @@ def _clean_str(val: Any) -> str:
 
 
 def extract_table_rows_pdfplumber(pdf_bytes: bytes) -> List[Dict[str, Any]]:
-    """Extract tabular rows and cell bounding boxes using pdfplumber."""
+    """
+    Extract tabular rows and cell bounding boxes using pdfplumber.
+    Gracefully handles multi-line wrapped transaction descriptions.
+    """
     extracted_rows: List[Dict[str, Any]] = []
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page_idx, page in enumerate(pdf.pages):
@@ -42,9 +62,18 @@ def extract_table_rows_pdfplumber(pdf_bytes: bytes) -> List[Dict[str, Any]]:
                 # Identify header indices
                 header = [_clean_str(c).lower() for c in table_data[0]]
                 date_col = next((i for i, h in enumerate(header) if "date" in h), None)
-                desc_col = next((i for i, h in enumerate(header) if "desc" in h or "particular" in h or "detail" in h), None)
-                debit_col = next((i for i, h in enumerate(header) if "debit" in h or bool(re.search(r"\bdr\b", h)) or "withdrawal" in h), None)
-                credit_col = next((i for i, h in enumerate(header) if "credit" in h or bool(re.search(r"\bcr\b", h)) or "deposit" in h), None)
+                desc_col = next(
+                    (i for i, h in enumerate(header) if "desc" in h or "particular" in h or "detail" in h),
+                    None,
+                )
+                debit_col = next(
+                    (i for i, h in enumerate(header) if "debit" in h or bool(re.search(r"\bdr\b", h)) or "withdrawal" in h),
+                    None,
+                )
+                credit_col = next(
+                    (i for i, h in enumerate(header) if "credit" in h or bool(re.search(r"\bcr\b", h)) or "deposit" in h),
+                    None,
+                )
                 bal_col = next((i for i, h in enumerate(header) if "bal" in h), None)
 
                 # Fallback if 5 standard columns: Date, Description, Debit, Credit, Balance
@@ -71,11 +100,18 @@ def extract_table_rows_pdfplumber(pdf_bytes: bytes) -> List[Dict[str, Any]]:
                         continue
 
                     bal_val = _parse_currency(row[bal_col])
+                    desc_val = _clean_str(row[desc_col]) if desc_col is not None and desc_col < len(row) else ""
+                    date_val = _clean_str(row[date_col]) if date_col is not None and date_col < len(row) else ""
+
+                    # Multi-line description continuation:
+                    # If this line has no balance and no date, but has description text, append to prior row
+                    if bal_val is None and not date_val and desc_val and extracted_rows:
+                        extracted_rows[-1]["description"] += " " + desc_val
+                        continue
+
                     if bal_val is None:
                         continue
 
-                    date_val = _clean_str(row[date_col]) if date_col is not None and date_col < len(row) else ""
-                    desc_val = _clean_str(row[desc_col]) if desc_col is not None and desc_col < len(row) else ""
                     debit_val = _parse_currency(row[debit_col]) if debit_col is not None and debit_col < len(row) else None
                     credit_val = _parse_currency(row[credit_col]) if credit_col is not None and credit_col < len(row) else None
 
@@ -98,7 +134,7 @@ def extract_table_rows_pdfplumber(pdf_bytes: bytes) -> List[Dict[str, Any]]:
                         "debit": debit_val,
                         "credit": credit_val,
                         "balance": bal_val,
-                        "bbox": row_bbox
+                        "bbox": row_bbox,
                     })
     return extracted_rows
 
@@ -120,8 +156,10 @@ def extract_table_rows_fitz_fallback(pdf_bytes: bytes) -> List[Dict[str, Any]]:
             lines = text.split("\n")
             for line in lines:
                 parts = line.split()
+                if not parts:
+                    continue
+
                 if len(parts) >= 4 and date_regex.match(parts[0]):
-                    # Attempt to extract numbers from the tail
                     numbers = []
                     desc_parts = []
                     for p in parts[1:]:
@@ -135,7 +173,6 @@ def extract_table_rows_fitz_fallback(pdf_bytes: bytes) -> List[Dict[str, Any]]:
                         debit_val = None
                         credit_val = None
                         if len(numbers) >= 2:
-                            # Assume second to last is credit or debit
                             amount_val = numbers[-2]
                             desc_lower = " ".join(desc_parts).lower()
                             if "cr" in desc_lower or "salary" in desc_lower or "deposit" in desc_lower:
@@ -150,8 +187,14 @@ def extract_table_rows_fitz_fallback(pdf_bytes: bytes) -> List[Dict[str, Any]]:
                             "debit": debit_val,
                             "credit": credit_val,
                             "balance": bal_val,
-                            "bbox": [round(b[0], 2), round(b[1], 2), round(b[2], 2), round(b[3], 2)]
+                            "bbox": [round(b[0], 2), round(b[1], 2), round(b[2], 2), round(b[3], 2)],
                         })
+                elif extracted_rows and not date_regex.match(parts[0]):
+                    # Multi-line wrapped description text
+                    non_nums = [p for p in parts if _parse_currency(p) is None]
+                    if non_nums:
+                        extracted_rows[-1]["description"] += " " + " ".join(non_nums)
+
     return extracted_rows
 
 
@@ -171,7 +214,7 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
             "max_discrepancy": 0.0,
             "math_passed": True,
             "balance_rows": [],
-            "flagged_bboxes": []
+            "flagged_bboxes": [],
         }
 
     audit_rows: List[Dict[str, Any]] = []
@@ -193,7 +236,7 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
         "discrepancy": 0.0,
         "is_math_valid": True,
         "page": rows[0]["page"],
-        "bbox": rows[0]["bbox"]
+        "bbox": rows[0]["bbox"],
     }
     audit_rows.append(opening_row)
 
@@ -212,7 +255,6 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
             amount = debit
             expected_balance = round(prev_balance - debit, 2)
         else:
-            # Neither debit nor credit explicitly stated; deduce from balance delta
             delta = round(stated_balance - prev_balance, 2)
             if delta >= 0:
                 tx_type = "CREDIT"
@@ -235,7 +277,7 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
                     "page": row["page"],
                     "bbox": row["bbox"],
                     "type": "MATH BREAK",
-                    "label": f"MATH BREAK (Err: INR {discrepancy:,.2f})"
+                    "label": f"MATH BREAK (Err: INR {discrepancy:,.2f})",
                 })
 
         audit_rows.append({
@@ -250,11 +292,10 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
             "discrepancy": discrepancy,
             "is_math_valid": is_valid,
             "page": row["page"],
-            "bbox": row["bbox"]
+            "bbox": row["bbox"],
         })
 
         # Update running balance for next row
-        # In case of forgery, standard running balance assumes reported balance
         prev_balance = stated_balance
 
     return {
@@ -263,5 +304,5 @@ def audit_running_balance(pdf_bytes: bytes) -> Dict[str, Any]:
         "max_discrepancy": round(max_discrepancy, 2),
         "math_passed": failed_rows == 0,
         "balance_rows": audit_rows,
-        "flagged_bboxes": flagged_bboxes
+        "flagged_bboxes": flagged_bboxes,
     }
