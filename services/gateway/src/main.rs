@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use axum::{
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde_json::json;
@@ -15,14 +15,18 @@ mod crypto;
 mod db;
 mod ledger;
 mod models;
+mod policy;
 mod routes;
 mod verdict;
+mod webhooks;
 mod ws;
 
 use crypto::CryptoService;
 use routes::borrower::*;
 use routes::lender::*;
+use routes::policy::*;
 use routes::trust::*;
+use routes::webhooks::*;
 use ws::{ws_case_handler, ws_feed_handler, WsHub};
 
 async fn health_check() -> Json<serde_json::Value> {
@@ -63,6 +67,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/audit/verify-chain", get(verify_audit_chain))
         .route("/api/v1/audit/cases/:id", get(get_case_audit_trail))
         .route("/cases/:id/audit", get(get_case_audit_trail))
+        // Underwriting Policy Engine
+        .route("/api/v1/policies", get(list_policies_handler).post(create_policy_handler))
+        .route("/api/v1/policies/:policy_id/activate", post(activate_policy_handler))
+        .route("/api/v1/cases/:id/rescore", post(rescore_case_handler))
+        // Signed Webhooks & Delivery Registry
+        .route("/api/v1/webhooks", get(list_webhooks_handler).post(create_webhook_handler))
+        .route("/api/v1/webhooks/:webhook_id", delete(delete_webhook_handler))
+        .route("/api/v1/webhooks/:webhook_id/test", post(test_webhook_handler))
+        .route("/api/v1/webhooks/deliveries", get(list_deliveries_handler))
         // WebSockets
         .route("/ws/cases/:id", get(ws_case_handler))
         .route("/ws/feed", get(ws_feed_handler))
@@ -156,6 +169,8 @@ mod tests {
             status: CaseStatus::Pending,
             verdict: None,
             composite_score: None,
+            policy_id: Some("balanced_standard".to_string()),
+            policy_name: Some("Balanced Standard".to_string()),
             final_decision: None,
             decision_reason: None,
             decision_timestamp: None,
