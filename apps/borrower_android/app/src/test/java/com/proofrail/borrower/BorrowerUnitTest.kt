@@ -15,6 +15,107 @@ import java.util.zip.ZipInputStream
 class BorrowerUnitTest {
 
     @Test
+    fun testNormalizeGatewayUrl() {
+        assertEquals("http://192.168.1.10:4000", GatewayApi.normalizeGatewayUrl("192.168.1.10:4000"))
+        assertEquals("http://10.0.2.2:4000", GatewayApi.normalizeGatewayUrl("http://10.0.2.2:4000/"))
+        assertEquals("http://10.0.2.2:4000", GatewayApi.normalizeGatewayUrl("  http://10.0.2.2:4000///  "))
+        assertEquals("https://gateway.proofrail.com/api", GatewayApi.normalizeGatewayUrl("  https://gateway.proofrail.com/api/  "))
+        assertEquals("", GatewayApi.normalizeGatewayUrl("   "))
+    }
+
+    @Test
+    fun testParseCaseStatusPending() {
+        val rawJson = """
+            {
+                "id": "case-test-101",
+                "borrower_name": "Aditya Verma",
+                "status": "PENDING",
+                "verdict": null,
+                "composite_score": null,
+                "final_decision": null,
+                "decision_reason": null
+            }
+        """.trimIndent()
+
+        val snapshot = GatewayApi.parseCaseStatus(rawJson)
+        assertEquals("case-test-101", snapshot.caseId)
+        assertEquals("Aditya Verma", snapshot.borrowerName)
+        assertEquals("PENDING", snapshot.status)
+        assertNull(snapshot.verdict)
+        assertNull(snapshot.riskScore)
+        assertNull(snapshot.lenderDecision)
+        assertFalse(snapshot.pdfAnalyzed)
+        assertFalse(snapshot.idMasked)
+        assertFalse(snapshot.livenessVerified)
+        assertNull(snapshot.trustTokenSignature)
+    }
+
+    @Test
+    fun testParseCaseStatusApprovedWithTrustToken() {
+        val rawJson = """
+            {
+                "id": "case-test-202",
+                "borrower_name": "Priya Sharma",
+                "status": "APPROVED",
+                "verdict": "ALLOW",
+                "composite_score": 0.04,
+                "final_decision": "APPROVE",
+                "decision_reason": "Low risk profile and valid attestations.",
+                "pdf_report": { "tampering_detected": false },
+                "id_report": { "dpdp_compliant": true },
+                "liveness_report": { "passed": true },
+                "trust_token": {
+                    "signature": "8a3f91b7d4e5c2a10f8b6e4d2c0a9f7e5b3d1c9a8f7e6d4c2b0a8f6e4d2c0a9f",
+                    "public_key": "ed25519_pk_test_123"
+                }
+            }
+        """.trimIndent()
+
+        val snapshot = GatewayApi.parseCaseStatus(rawJson)
+        assertEquals("case-test-202", snapshot.caseId)
+        assertEquals("Priya Sharma", snapshot.borrowerName)
+        assertEquals("APPROVED", snapshot.status)
+        assertEquals("ALLOW", snapshot.verdict)
+        assertEquals(0.04, snapshot.riskScore ?: 0.0, 0.001)
+        assertEquals("APPROVE", snapshot.lenderDecision)
+        assertEquals("Low risk profile and valid attestations.", snapshot.decisionReason)
+        assertTrue(snapshot.pdfAnalyzed)
+        assertTrue(snapshot.idMasked)
+        assertTrue(snapshot.livenessVerified)
+        assertNotNull(snapshot.trustTokenSignature)
+        assertNotNull(snapshot.trustTokenFingerprint)
+        assertTrue(snapshot.trustTokenFingerprint!!.contains("..."))
+    }
+
+    @Test
+    fun testParseCaseStatusRejectedBlocked() {
+        val rawJson = """
+            {
+                "id": "case-test-303",
+                "borrower_name": "Fraudulent Entity",
+                "status": "REJECTED",
+                "verdict": "BLOCK",
+                "composite_score": 0.95,
+                "final_decision": "REJECT",
+                "decision_reason": "Mathematical discrepancy detected in bank PDF.",
+                "pdf_report": { "tampering_detected": true },
+                "id_report": null,
+                "liveness_report": null
+            }
+        """.trimIndent()
+
+        val snapshot = GatewayApi.parseCaseStatus(rawJson)
+        assertEquals("case-test-303", snapshot.caseId)
+        assertEquals("REJECTED", snapshot.status)
+        assertEquals("BLOCK", snapshot.verdict)
+        assertEquals(0.95, snapshot.riskScore ?: 0.0, 0.001)
+        assertEquals("REJECT", snapshot.lenderDecision)
+        assertTrue(snapshot.pdfAnalyzed)
+        assertFalse(snapshot.idMasked)
+        assertFalse(snapshot.livenessVerified)
+    }
+
+    @Test
     fun testQrPayloadParserValidFullPayload() {
         val sampleQrJson = """
             {
