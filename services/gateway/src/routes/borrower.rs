@@ -139,6 +139,9 @@ pub async fn upload_bank_pdf(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let report_str = serde_json::to_string(&report_val).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "PDF_ANALYZED", "borrower", &report_str).await;
+
     // Issue Trust Token
     let token_payload = verdict::create_trust_token_payload(
         &case_id,
@@ -156,6 +159,9 @@ pub async fn upload_bank_pdf(
     db::save_trust_token(&state.db, &case_id, &token)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let token_str = serde_json::to_string(&token).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "TRUST_TOKEN_ISSUED", "gateway", &token_str).await;
 
     db::update_case_verdict(
         &state.db,
@@ -321,6 +327,9 @@ pub async fn upload_id_card(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let report_str = serde_json::to_string(&report_val).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "ID_ANALYZED", "borrower", &report_str).await;
+
     db::mark_id_masked(&state.db, &case_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
@@ -342,6 +351,9 @@ pub async fn upload_id_card(
     db::save_trust_token(&state.db, &case_id, &token)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let token_str = serde_json::to_string(&token).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "TRUST_TOKEN_ISSUED", "gateway", &token_str).await;
 
     db::update_case_verdict(
         &state.db,
@@ -458,6 +470,9 @@ pub async fn upload_liveness(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let report_str = serde_json::to_string(&report_val).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "LIVENESS_ANALYZED", "borrower", &report_str).await;
+
     // Issue updated Trust Token
     let token_payload = verdict::create_trust_token_payload(
         &case_id,
@@ -475,6 +490,9 @@ pub async fn upload_liveness(
     db::save_trust_token(&state.db, &case_id, &token)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let token_str = serde_json::to_string(&token).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "TRUST_TOKEN_ISSUED", "gateway", &token_str).await;
 
     db::update_case_verdict(
         &state.db,

@@ -94,6 +94,9 @@ pub async fn create_case(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let case_json = serde_json::to_string(&case).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case.id, "CASE_CREATED", "lender", &case_json).await;
+
     state.ws.broadcast(
         WebSocketEventType::CaseCreated,
         &case.id,
@@ -151,6 +154,13 @@ pub async fn record_decision(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?
         .unwrap();
+
+    let decision_payload = json!({
+        "decision": payload.decision,
+        "reason": payload.reason,
+        "decision_timestamp": updated_case.decision_timestamp,
+    }).to_string();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "LENDER_DECISION", "lender", &decision_payload).await;
 
     state.ws.broadcast(
         WebSocketEventType::LenderDecision,
@@ -317,6 +327,9 @@ pub async fn load_sample(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
 
+    let report_str = serde_json::to_string(&report_val).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "PDF_ANALYZED", "lender", &report_str).await;
+
     // Compute composite verdict and sign trust token
     let token_payload = verdict::create_trust_token_payload(
         &case_id,
@@ -334,6 +347,9 @@ pub async fn load_sample(
     db::save_trust_token(&state.db, &case_id, &token)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))))?;
+
+    let token_str = serde_json::to_string(&token).unwrap_or_default();
+    let _ = db::append_ledger_entry(&state.db, &case_id, "TRUST_TOKEN_ISSUED", "gateway", &token_str).await;
 
     db::update_case_verdict(
         &state.db,
