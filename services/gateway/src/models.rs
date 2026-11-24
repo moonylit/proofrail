@@ -57,6 +57,12 @@ pub struct QrPayload {
     pub case_id: String,
     pub flash_challenge: Vec<String>,
     pub expires_at: String,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_url: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lan_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +385,12 @@ pub struct Case {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub score_breakdown: Vec<ScoreSignal>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lan_url: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

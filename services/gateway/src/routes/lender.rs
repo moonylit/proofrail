@@ -31,6 +31,8 @@ pub struct AppState {
     pub forensics_url: String,
     pub gateway_url: String,
     pub upload_dir: PathBuf,
+    pub lan_ip: String,
+    pub lan_url: String,
 }
 
 impl axum::extract::FromRef<AppState> for Arc<WsHub> {
@@ -59,8 +61,9 @@ pub async fn create_case(
     let created_at = now.to_rfc3339();
     let expires_at = (now + Duration::hours(24)).to_rfc3339();
 
+    let qr_url = format!("{}/#/verify/{}", state.lan_url, case_id);
     let qr_payload = QrPayload {
-        gateway_url: state.gateway_url.clone(),
+        gateway_url: state.lan_url.clone(),
         case_id: case_id.clone(),
         flash_challenge: vec![
             "#00FF00".to_string(),
@@ -68,6 +71,8 @@ pub async fn create_case(
             "#FF00AA".to_string(),
         ],
         expires_at,
+        qr_url: Some(qr_url.clone()),
+        lan_url: Some(state.lan_url.clone()),
     };
 
     let active_policy = db::get_active_policy(&state.db).await.ok();
@@ -97,6 +102,8 @@ pub async fn create_case(
         trust_token: None,
         cross_doc_consistency: None,
         score_breakdown: vec![],
+        lan_url: Some(state.lan_url.clone()),
+        qr_url: Some(qr_url),
     };
 
     db::insert_case(&state.db, &case)
