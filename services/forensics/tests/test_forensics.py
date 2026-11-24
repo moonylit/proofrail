@@ -351,3 +351,111 @@ def test_cross_document_identity_endpoint():
     assert res_insuf.status_code == 200
     assert res_insuf.json()["status"] == "INSUFFICIENT_DATA"
 
+
+def test_password_protected_pdf_handling():
+    """Verify password-protected PDF returns HTTP 400 without password, and 200 with correct password."""
+    import fitz
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((50, 100), "HDFC BANK STATEMENT - CONFIDENTIAL")
+    page.insert_text((50, 150), "Txn Date Particulars Debit Credit Balance")
+    page.insert_text((50, 170), "2026-10-01 OPENING BALANCE 0.00 0.00 50000.00")
+    page.insert_text((50, 190), "2026-10-05 SALARY CREDIT 0.00 25000.00 75000.00")
+
+    perm = int(fitz.PDF_PERM_ACCESSIBILITY | fitz.PDF_PERM_PRINT)
+    pw_bytes = doc.tobytes(
+        encryption=int(fitz.PDF_ENCRYPT_AES_256),
+        user_pw="securepass123",
+        owner_pw="securepass123",
+        permissions=perm,
+    )
+    doc.close()
+
+    # 1. Missing password -> HTTP 400
+    res_no_pw = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-pw-case-1"},
+        files={"file": ("statement.pdf", pw_bytes, "application/pdf")},
+    )
+    assert res_no_pw.status_code == 400
+    assert "password-protected" in res_no_pw.json()["detail"].lower()
+
+    # 2. Wrong password -> HTTP 400
+    res_wrong_pw = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-pw-case-2", "password": "wrongpassword"},
+        files={"file": ("statement.pdf", pw_bytes, "application/pdf")},
+    )
+    assert res_wrong_pw.status_code == 400
+    assert "password-protected" in res_wrong_pw.json()["detail"].lower()
+
+    # 3. Correct password -> HTTP 200
+    res_ok = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-pw-case-3", "password": "securepass123"},
+        files={"file": ("statement.pdf", pw_bytes, "application/pdf")},
+    )
+    assert res_ok.status_code == 200
+    report = res_ok.json()
+    assert report["case_id"] == "test-pw-case-3"
+    assert "raw_metadata" in report
+    assert "fonts_detected" in report
+
+
+def test_descending_bank_statement_order():
+    """Verify bank statements in descending order (newest first) pass running-balance math check."""
+    import fitz
+    from services.forensics.engines.balance_trap import audit_running_balance
+
+    doc = fitz.open()
+    page = doc.new_page()
+    # Table headers
+    page.insert_text((50, 100), "Date Particulars Debit Credit Balance")
+    # Newest to oldest (descending)
+    page.insert_text((50, 130), "2026-10-15 UTILITY BILL 2000.00 0.00 58000.00")
+    page.insert_text((50, 150), "2026-10-10 SALARY CREDIT 0.00 10000.00 60000.00")
+    page.insert_text((50, 170), "2026-10-01 OPENING BALANCE 0.00 0.00 50000.00")
+
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    result = audit_running_balance(pdf_bytes)
+    assert result["math_passed"] is True
+    assert result["failed_rows"] == 0
+
+
+def test_pdf_raw_metadata_and_font_counts(sample_files):
+    """Verify PDF analysis includes raw_metadata, fonts_detected, page_count, and parsed_row_count."""
+    clean_pdf_path = sample_files["clean_pdf"]
+    with open(clean_pdf_path, "rb") as f:
+        pdf_bytes = f.read()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-clean-case-meta"},
+        files={"file": ("clean_statement.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    # Raw metadata verification
+    assert "raw_metadata" in report
+    meta = report["raw_metadata"]
+    assert "creator" in meta
+    assert "producer" in meta
+    assert "creation_date" in meta
+
+    # Fonts detected verification
+    assert "fonts_detected" in report
+    assert isinstance(report["fonts_detected"], list)
+    assert len(report["fonts_detected"]) > 0
+    first_font = report["fonts_detected"][0]
+    assert "font" in first_font
+    assert "count" in first_font
+    assert first_font["count"] > 0
+
+    # Counts
+    assert report["page_count"] >= 1
+    assert report["parsed_row_count"] >= 1
+
+

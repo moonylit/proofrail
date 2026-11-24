@@ -493,6 +493,28 @@ class CrossDocConsistency {
       };
 }
 
+class FontDetected {
+  final String font;
+  final int count;
+
+  FontDetected({
+    required this.font,
+    required this.count,
+  });
+
+  factory FontDetected.fromJson(Map<String, dynamic> json) {
+    return FontDetected(
+      font: json['font'] as String? ?? 'Unknown',
+      count: (json['count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'font': font,
+        'count': count,
+      };
+}
+
 class ForensicPdfReport {
   final String caseId;
   final String fileName;
@@ -515,6 +537,10 @@ class ForensicPdfReport {
   final String? accountHolderName;
   final CashflowAnalysis? cashflowAnalysis;
   final CrossDocConsistency? crossDocConsistency;
+  final Map<String, dynamic>? rawMetadata;
+  final List<FontDetected> fontsDetected;
+  final int? pageCount;
+  final int? parsedRowCount;
 
   ForensicPdfReport({
     required this.caseId,
@@ -538,6 +564,10 @@ class ForensicPdfReport {
     this.accountHolderName,
     this.cashflowAnalysis,
     this.crossDocConsistency,
+    this.rawMetadata,
+    this.fontsDetected = const [],
+    this.pageCount,
+    this.parsedRowCount,
   });
 
   factory ForensicPdfReport.fromJson(Map<String, dynamic> json) {
@@ -582,6 +612,13 @@ class ForensicPdfReport {
           ? CrossDocConsistency.fromJson(
               json['cross_doc_consistency'] as Map<String, dynamic>)
           : null,
+      rawMetadata: json['raw_metadata'] as Map<String, dynamic>?,
+      fontsDetected: (json['fonts_detected'] as List<dynamic>?)
+              ?.map((e) => FontDetected.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          [],
+      pageCount: (json['page_count'] as num?)?.toInt(),
+      parsedRowCount: (json['parsed_row_count'] as num?)?.toInt(),
     );
   }
 
@@ -610,6 +647,11 @@ class ForensicPdfReport {
           'cashflow_analysis': cashflowAnalysis!.toJson(),
         if (crossDocConsistency != null)
           'cross_doc_consistency': crossDocConsistency!.toJson(),
+        if (rawMetadata != null) 'raw_metadata': rawMetadata,
+        if (fontsDetected.isNotEmpty)
+          'fonts_detected': fontsDetected.map((e) => e.toJson()).toList(),
+        if (pageCount != null) 'page_count': pageCount,
+        if (parsedRowCount != null) 'parsed_row_count': parsedRowCount,
       };
 }
 

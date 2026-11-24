@@ -39,6 +39,8 @@ dependencies:
   google_fonts: ^9.0.0
   intl: ^0.20.3
   file_picker: ^13.4.1
+  archive: ^4.7.1
+  web: ^1.1.2
 
 dev_dependencies:
   flutter_test:

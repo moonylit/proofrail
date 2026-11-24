@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 import '../config/api_config.dart';
@@ -46,6 +47,7 @@ class GatewayClient {
     String caseId,
     List<int> pdfBytes, {
     String filename = 'statement.pdf',
+    String? password,
   }) async {
     final url = Uri.parse('$_baseUrl/cases/$caseId/bank-pdf');
     final request = http.MultipartRequest('POST', url);
@@ -56,14 +58,103 @@ class GatewayClient {
         filename: filename,
       ),
     );
+    if (password != null && password.trim().isNotEmpty) {
+      request.fields['password'] = password.trim();
+    }
 
     final streamedRes =
         await _httpClient.send(request).timeout(const Duration(seconds: 30));
     final res = await http.Response.fromStream(streamedRes);
 
     if (res.statusCode != 200) {
-      throw Exception(
-          'Failed to upload bank PDF: HTTP ${res.statusCode} ${res.body}');
+      String errMsg = res.body;
+      try {
+        final errJson = jsonDecode(res.body) as Map<String, dynamic>;
+        if (errJson.containsKey('error')) {
+          errMsg = errJson['error'].toString();
+        } else if (errJson.containsKey('detail')) {
+          errMsg = errJson['detail'].toString();
+        }
+      } catch (_) {}
+      throw Exception(errMsg);
+    }
+
+    return getCaseDetail(caseId);
+  }
+
+  Future<Case> uploadIdCard(
+    String caseId,
+    List<int> imageBytes, {
+    String filename = 'id_card.png',
+  }) async {
+    final url = Uri.parse('$_baseUrl/cases/$caseId/id-card');
+    final request = http.MultipartRequest('POST', url);
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        imageBytes,
+        filename: filename,
+      ),
+    );
+
+    final streamedRes =
+        await _httpClient.send(request).timeout(const Duration(seconds: 30));
+    final res = await http.Response.fromStream(streamedRes);
+
+    if (res.statusCode != 200) {
+      String errMsg = res.body;
+      try {
+        final errJson = jsonDecode(res.body) as Map<String, dynamic>;
+        if (errJson.containsKey('error')) {
+          errMsg = errJson['error'].toString();
+        }
+      } catch (_) {}
+      throw Exception('Failed to upload ID card: $errMsg');
+    }
+
+    return getCaseDetail(caseId);
+  }
+
+  Future<Case> uploadLivenessFrames(
+    String caseId,
+    List<List<int>> frameBytesList, {
+    List<String>? flashColors,
+  }) async {
+    final archive = Archive();
+    for (int i = 0; i < frameBytesList.length; i++) {
+      final name = 'frame_${i.toString().padLeft(3, '0')}.png';
+      final bytes = frameBytesList[i];
+      archive.addFile(ArchiveFile(name, bytes.length, bytes));
+    }
+    final zipEncoder = ZipEncoder();
+    final zipBytes = zipEncoder.encode(archive);
+
+    final url = Uri.parse('$_baseUrl/cases/$caseId/liveness');
+    final request = http.MultipartRequest('POST', url);
+    if (flashColors != null && flashColors.isNotEmpty) {
+      request.fields['challenge'] = jsonEncode(flashColors);
+    }
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'frames',
+        zipBytes,
+        filename: 'frames.zip',
+      ),
+    );
+
+    final streamedRes =
+        await _httpClient.send(request).timeout(const Duration(seconds: 30));
+    final res = await http.Response.fromStream(streamedRes);
+
+    if (res.statusCode != 200) {
+      String errMsg = res.body;
+      try {
+        final errJson = jsonDecode(res.body) as Map<String, dynamic>;
+        if (errJson.containsKey('error')) {
+          errMsg = errJson['error'].toString();
+        }
+      } catch (_) {}
+      throw Exception('Failed to upload liveness frames: $errMsg');
     }
 
     return getCaseDetail(caseId);

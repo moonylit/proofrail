@@ -11,6 +11,7 @@ import '../widgets/audit_timeline.dart';
 import '../widgets/badges.dart';
 import '../widgets/balance_audit_table.dart';
 import '../widgets/id_card_section.dart';
+import '../widgets/live_liveness_modal.dart';
 import '../widgets/liveness_card.dart';
 import '../widgets/pdf_xray_viewer.dart';
 import '../widgets/trust_token_card.dart';
@@ -87,73 +88,45 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
     }
   }
 
-  Future<void> _pickAndUploadPdf() async {
+  Future<void> _pickAndUploadPdf({Uint8List? existingBytes, String? existingName, String? password}) async {
     try {
-      final file = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: ['pdf'],
-      );
+      Uint8List? bytes = existingBytes;
+      String filename = existingName ?? 'statement.pdf';
 
-      if (file != null) {
-        final bytes = await file.readAsBytes();
-        if (bytes.isEmpty) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Selected file contains no data.',
-                  style: AppTypography.mono(fontSize: 12),
-                ),
-                backgroundColor: AppColors.crimson,
-              ),
-            );
-          }
-          return;
-        }
-
-        setState(() => _isActionRunning = true);
-        final updated = await widget.gatewayClient.uploadBankPdf(
-          widget.caseId,
-          bytes,
-          filename: file.name,
+      if (bytes == null) {
+        final file = await FilePicker.pickFile(
+          type: FileType.custom,
+          allowedExtensions: ['pdf'],
         );
 
+        if (file == null) return;
+        bytes = await file.readAsBytes();
+        filename = file.name;
+      }
+
+      if (bytes.isEmpty) {
         if (mounted) {
-          setState(() {
-            _case = updated;
-            _isActionRunning = false;
-          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'PDF uploaded and analyzed: ${file.name}',
+                'Selected file contains no data.',
                 style: AppTypography.mono(fontSize: 12),
               ),
-              duration: const Duration(seconds: 2),
+              backgroundColor: AppColors.crimson,
             ),
           );
         }
+        return;
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isActionRunning = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'PDF upload failed: $e',
-              style: AppTypography.mono(fontSize: 12),
-            ),
-            backgroundColor: AppColors.crimson,
-          ),
-        );
-      }
-    }
-  }
 
-  Future<void> _runSample(String mode) async {
-    setState(() => _isActionRunning = true);
-    try {
-      final updated = await widget.gatewayClient.loadSample(widget.caseId, mode);
+      setState(() => _isActionRunning = true);
+      final updated = await widget.gatewayClient.uploadBankPdf(
+        widget.caseId,
+        bytes,
+        filename: filename,
+        password: password,
+      );
+
       if (mounted) {
         setState(() {
           _case = updated;
@@ -162,7 +135,134 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${mode.toUpperCase()} sample document evaluated',
+              'PDF analyzed successfully: $filename',
+              style: AppTypography.mono(fontSize: 12),
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isActionRunning = false);
+        final errText = e.toString();
+        if (errText.toLowerCase().contains('password-protected') && existingBytes != null) {
+          _promptPdfPassword(existingBytes, existingName ?? 'statement.pdf', isRetry: true);
+        } else if (errText.toLowerCase().contains('password-protected')) {
+          _promptPdfPassword(existingBytes ?? Uint8List(0), existingName ?? 'statement.pdf');
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'PDF upload failed: $e',
+                style: AppTypography.mono(fontSize: 12),
+              ),
+              backgroundColor: AppColors.crimson,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  Future<void> _promptPdfPassword(Uint8List bytes, String filename, {bool isRetry = false}) async {
+    final controller = TextEditingController();
+    final pw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6), side: const BorderSide(color: AppColors.border)),
+        title: Text(
+          isRetry ? 'Incorrect Password. Retry Password' : 'PDF Password Required',
+          style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This statement is encrypted. Enter the PDF password (e.g. DOB or PAN as per your bank).',
+              style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              autofocus: true,
+              style: AppTypography.mono(fontSize: 12),
+              decoration: InputDecoration(
+                hintText: 'Enter PDF statement password',
+                hintStyle: AppTypography.mono(fontSize: 11, color: AppColors.textTertiary),
+                border: const OutlineInputBorder(),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              onSubmitted: (val) => Navigator.of(ctx).pop(val),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary)),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.textPrimary,
+              foregroundColor: Colors.white,
+            ),
+            child: Text('Unlock & Analyze', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+
+    if (pw != null && pw.trim().isNotEmpty && bytes.isNotEmpty) {
+      _pickAndUploadPdf(existingBytes: bytes, existingName: filename, password: pw.trim());
+    }
+  }
+
+  Future<void> _pickAndUploadIdCard() async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['png', 'jpg', 'jpeg'],
+      );
+
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+
+      if (bytes.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Selected image contains no data.',
+                style: AppTypography.mono(fontSize: 12),
+              ),
+              backgroundColor: AppColors.crimson,
+            ),
+          );
+        }
+        return;
+      }
+
+      setState(() => _isActionRunning = true);
+      final updated = await widget.gatewayClient.uploadIdCard(
+        widget.caseId,
+        bytes,
+        filename: file.name,
+      );
+
+      if (mounted) {
+        setState(() {
+          _case = updated;
+          _isActionRunning = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'ID Document uploaded and verified: ${file.name}',
               style: AppTypography.mono(fontSize: 12),
             ),
             duration: const Duration(seconds: 2),
@@ -175,7 +275,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Sample execution failed: $e',
+              'ID upload failed: $e',
               style: AppTypography.mono(fontSize: 12),
             ),
             backgroundColor: AppColors.crimson,
@@ -183,6 +283,21 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
         );
       }
     }
+  }
+
+  void _openLiveLivenessModal() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => LiveLivenessModal(
+        caseId: widget.caseId,
+        flashChallenge: _case?.qrPayload.flashChallenge ?? const [],
+        gatewayClient: widget.gatewayClient,
+        onCompleted: (updated) {
+          setState(() => _case = updated);
+        },
+      ),
+    );
   }
 
   Future<void> _rescoreCase(String policyId) async {
@@ -468,11 +583,11 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  // Upload PDF Button
+                  // 1. Upload Bank Statement PDF
                   ElevatedButton.icon(
-                    onPressed: _isActionRunning ? null : _pickAndUploadPdf,
-                    icon: const Icon(Icons.upload_file, size: 14),
-                    label: Text('Upload PDF',
+                    onPressed: _isActionRunning ? null : () => _pickAndUploadPdf(),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 14),
+                    label: Text('Upload Bank PDF',
                         style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.textPrimary,
@@ -484,45 +599,33 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   ),
                   const SizedBox(width: 8),
 
-                  // Run Clean Sample
-                  OutlinedButton(
-                    onPressed: _isActionRunning ? null : () => _runSample('clean'),
+                  // 2. Upload ID Document Image
+                  OutlinedButton.icon(
+                    onPressed: _isActionRunning ? null : _pickAndUploadIdCard,
+                    icon: const Icon(Icons.badge_outlined, size: 14),
+                    label: Text('Upload ID Card',
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.textPrimary,
                       side: const BorderSide(color: AppColors.border),
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
-                    child: Text('Run Clean Sample',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
                   ),
                   const SizedBox(width: 8),
 
-                  // Run Tampered Sample
-                  OutlinedButton(
-                    onPressed: _isActionRunning ? null : () => _runSample('tampered'),
+                  // 3. Live Laptop Webcam Liveness
+                  OutlinedButton.icon(
+                    onPressed: _isActionRunning ? null : _openLiveLivenessModal,
+                    icon: const Icon(Icons.camera_alt_outlined, size: 14),
+                    label: Text('Live Webcam Liveness',
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.crimson,
-                      side: BorderSide(color: AppColors.crimson.withValues(alpha: 0.4)),
+                      foregroundColor: AppColors.emerald,
+                      side: BorderSide(color: AppColors.emerald.withValues(alpha: 0.5)),
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
-                    child: Text('Run Tampered Sample',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
-                  ),
-                  const SizedBox(width: 8),
-
-                  // Run Circular Sample
-                  OutlinedButton(
-                    onPressed: _isActionRunning ? null : () => _runSample('circular'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.amber,
-                      side: BorderSide(color: AppColors.amber.withValues(alpha: 0.5)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                    ),
-                    child: Text('Run Circular Sample',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
                   ),
                   const SizedBox(width: 8),
 
@@ -787,6 +890,10 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             const SizedBox(height: 16),
             _buildScoreBreakdownCard(c.scoreBreakdown),
           ],
+          if (rep != null) ...[
+            const SizedBox(height: 16),
+            _buildRawMetadataAndFontsSection(rep),
+          ],
           const SizedBox(height: 16),
           PdfXrayViewer(report: rep),
         ],
@@ -902,7 +1009,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Upload a borrower PDF above or run a clean, tampered, or circular cashflow sample to inspect font anomalies, metadata, and arithmetic.',
+                    'Upload a real borrower statement PDF (including password-protected PDFs) above to inspect font anomalies, metadata, and arithmetic.',
                     style: AppTypography.sans(fontSize: 11, color: AppColors.textSecondary),
                   ),
                 ],
@@ -1042,6 +1149,111 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.textPrimary),
         ),
       ],
+    );
+  }
+
+  Widget _buildRawMetadataAndFontsSection(ForensicPdfReport rep) {
+    final meta = rep.rawMetadata ?? {};
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'DOCUMENT METADATA & FONT RECONNAISSANCE',
+                style: AppTypography.mono(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                '${rep.pageCount ?? 1} PAGES | ${rep.parsedRowCount ?? rep.balanceRows.length} ROWS PARSED',
+                style: AppTypography.mono(fontSize: 10, color: AppColors.textTertiary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 24,
+            runSpacing: 8,
+            children: [
+              _summaryItem('CREATOR TOOL', (meta['creator'] as String?)?.isNotEmpty == true ? meta['creator'] as String : 'Not specified'),
+              _summaryItem('PDF PRODUCER', (meta['producer'] as String?)?.isNotEmpty == true ? meta['producer'] as String : (rep.pdfProducer.isNotEmpty ? rep.pdfProducer : 'Not specified')),
+              _summaryItem('CREATION DATE', (meta['creationDate'] as String?)?.isNotEmpty == true ? meta['creationDate'] as String : 'Unknown'),
+              _summaryItem('MODIFICATION DATE', (meta['modDate'] as String?)?.isNotEmpty == true ? meta['modDate'] as String : 'Unknown'),
+              _summaryItem('AUTHOR', (meta['author'] as String?)?.isNotEmpty == true ? meta['author'] as String : 'None'),
+              _summaryItem('EOF MARKERS', '${rep.eofCount ?? 1} found'),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'EMBEDDED FONTS DETECTED',
+            style: AppTypography.mono(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (rep.fontsDetected.isEmpty)
+            Text(
+              'No font inventory captured.',
+              style: AppTypography.mono(fontSize: 11, color: AppColors.textTertiary),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: rep.fontsDetected.map((f) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvas,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.font_download_outlined, size: 12, color: AppColors.textSecondary),
+                      const SizedBox(width: 6),
+                      Text(
+                        f.font,
+                        style: AppTypography.mono(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: AppColors.card,
+                          borderRadius: BorderRadius.circular(2),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Text(
+                          '${f.count} glyphs',
+                          style: AppTypography.mono(fontSize: 9, color: AppColors.textTertiary),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
     );
   }
 

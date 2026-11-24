@@ -109,7 +109,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Create loan application cases or run clean/tampered sample statements in the Cases Queue to view portfolio risk and fraud intelligence.',
+                  'Create loan application cases and upload borrower evidence in the Cases Queue to view portfolio risk and fraud intelligence.',
                   textAlign: TextAlign.center,
                   style: AppTypography.sans(fontSize: 13, color: AppColors.textSecondary),
                 ),
