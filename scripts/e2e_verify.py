@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+"""ProofRail End-to-End (E2E) System Verification Suite.
+
+Validates the complete polyglot pipeline across Python Forensics,
+Rust Axum Gateway, Ed25519 Cryptographic Trust Attestation,
+and WebSocket real-time event broadcasting.
+"""
+
+import argparse
+import copy
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+from PIL import Image, ImageDraw
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+FIXTURES_DIR = ROOT_DIR / "services" / "forensics" / "fixtures" / "generated"
+
+
+class Colors:
+    GREEN = "\033[92m"
+    RED = "\033[91m"
+    YELLOW = "\033[93m"
+    BLUE = "\033[94m"
+    CYAN = "\033[96m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    RESET = "\033[0m"
+
+
+def log_header(title: str):
+    print(f"\n{Colors.BOLD}{Colors.CYAN}{'=' * 78}{Colors.RESET}")
+    print(f"{Colors.BOLD}{Colors.CYAN}  {title}{Colors.RESET}")
+    print(f"{Colors.BOLD}{Colors.CYAN}{'=' * 78}{Colors.RESET}")
+
+
+def log_substep(step_num: str, desc: str):
+    print(f"\n{Colors.BOLD}{Colors.BLUE}[{step_num}] {desc}{Colors.RESET}")
+
+
+def log_success(msg: str):
+    print(f"  {Colors.GREEN}✔ {msg}{Colors.RESET}")
+
+
+def log_fail(msg: str):
+    print(f"  {Colors.RED}✘ {msg}{Colors.RESET}")
+
+
+def log_info(msg: str):
+    print(f"  {Colors.DIM}ℹ {msg}{Colors.RESET}")
+
+
+def ensure_fixtures_exist():
+    """Ensure clean, tampered PDFs and dummy ID image exist and are fresh."""
+    FIXTURES_DIR.mkdir(parents=True, exist_ok=True)
+    from services.forensics.fixtures.generate_samples import generate_all_fixtures
+    clean_pdf, tampered_pdf, dummy_id = generate_all_fixtures()
+    log_info(f"Verified sample fixtures at {FIXTURES_DIR}")
+
+
+def create_synthetic_face_frame(shift_rgb=(0, 0, 0)) -> bytes:
+    """Create synthetic face image for active color-flash verification."""
+    img = Image.new("RGB", (320, 320), color=(220, 225, 230))
+    draw = ImageDraw.Draw(img)
+    base_skin = [210, 175, 150]
+    r = min(max(base_skin[0] + shift_rgb[0], 0), 255)
+    g = min(max(base_skin[1] + shift_rgb[1], 0), 255)
+    b = min(max(base_skin[2] + shift_rgb[2], 0), 255)
+
+    draw.ellipse([80, 50, 240, 260], fill=(r, g, b))
+    draw.ellipse([115, 120, 135, 140], fill=(40, 30, 25))
+    draw.ellipse([185, 120, 205, 140], fill=(40, 30, 25))
+    draw.rectangle([135, 200, 185, 215], fill=(180, 70, 70))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def create_frames_zip(frame_bytes_list: List[bytes]) -> bytes:
+    """Pack ordered image frames into an in-memory zip archive."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, data in enumerate(frame_bytes_list):
+            z.writestr(f"frame_{i:03d}.png", data)
+    return buf.getvalue()
+
+
+class WebSocketRecorder:
+    """Records real-time WebSocket events for a specific case."""
+
+    def __init__(self, ws_url: str):
+        self.ws_url = ws_url
+        self.events: List[Dict[str, Any]] = []
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            from websockets.sync.client import connect
+            with connect(self.ws_url, close_timeout=2) as ws:
+                while not self._stop_event.is_set():
+                    try:
+                        msg = ws.recv(timeout=0.5)
+                        data = json.loads(msg)
+                        self.events.append(data)
+                    except TimeoutError:
+                        continue
+                    except Exception:
+                        break
+        except Exception:
+            pass
+
+    def stop(self) -> List[Dict[str, Any]]:
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=1.5)
+        return self.events
+
+
+class E2EVerifier:
+    def __init__(self, gateway_url: str, forensics_url: str):
+        self.gateway_url = gateway_url.rstrip("/")
+        self.forensics_url = forensics_url.rstrip("/")
+        self.client = httpx.Client(timeout=15.0)
+        self.passed_tests = 0
+        self.failed_tests = 0
+
+    def assert_true(self, condition: bool, description: str):
+        if condition:
+            log_success(description)
+            self.passed_tests += 1
+        else:
+            log_fail(description)
+            self.failed_tests += 1
+            raise AssertionError(f"Check failed: {description}")
+
+    # =========================================================================
+    # Phase A: Health & Connectivity Checks
+    # =========================================================================
+    def check_health(self):
+        log_header("Stage 1: Microservice Health & Connectivity")
+
+        # Check Python Forensics
+        resp_f = self.client.get(f"{self.forensics_url}/health")
+        self.assert_true(resp_f.status_code == 200, f"Python Forensics /health HTTP 200 (port 8000)")
+        data_f = resp_f.json()
+        self.assert_true(data_f.get("status") == "ok", "Python Forensics status: 'ok'")
+        self.assert_true(data_f.get("service") == "proofrail-forensics", "Service id: 'proofrail-forensics'")
+
+        # Check Rust Gateway
+        resp_g = self.client.get(f"{self.gateway_url}/health")
+        self.assert_true(resp_g.status_code == 200, f"Rust Gateway /health HTTP 200 (port 4000)")
+        data_g = resp_g.json()
+        self.assert_true(data_g.get("status") == "ok", "Rust Gateway status: 'ok'")
+        self.assert_true(data_g.get("service") == "proofrail-gateway", "Service id: 'proofrail-gateway'")
+
+    # =========================================================================
+    # Phase B: Complete Pristine Borrower Loan Flow
+    # =========================================================================
+    def test_pristine_borrower_journey(self) -> Dict[str, Any]:
+        log_header("Stage 2: Pristine Borrower Journey (Clean PDF + DPDP ID + Liveness)")
+
+        # 1. Create Case
+        log_substep("2.1", "Lender creates new loan KYC case")
+        case_payload = {
+            "borrower_id": "BOR-84920",
+            "borrower_name": "Aditya Verma",
+            "requested_amount": 250000.0,
+        }
+        res_create = self.client.post(f"{self.gateway_url}/cases", json=case_payload)
+        self.assert_true(res_create.status_code == 201, "POST /cases returned HTTP 201 Created")
+        case = res_create.json()
+        case_id = case["id"]
+        self.assert_true(case["status"] == "PENDING", "Initial case status is PENDING")
+        self.assert_true("qr_payload" in case, "Case contains valid qr_payload")
+        qr = case["qr_payload"]
+        self.assert_true(len(qr["flash_challenge"]) >= 3, f"QR challenge has {len(qr['flash_challenge'])} colors")
+        log_info(f"Case ID: {case_id} | Challenge: {qr['flash_challenge']}")
+
+        # 2. Subscribe WebSocket for real-time underwriter feed
+        ws_url = f"{self.gateway_url.replace('http', 'ws')}/ws/cases/{case_id}"
+        recorder = WebSocketRecorder(ws_url)
+        recorder.start()
+        time.sleep(0.3)  # Allow WS handshake
+
+        # 3. Borrower uploads clean bank PDF
+        log_substep("2.2", "Borrower uploads authentic bank statement PDF")
+        clean_pdf_path = FIXTURES_DIR / "clean_statement.pdf"
+        with open(clean_pdf_path, "rb") as f:
+            pdf_bytes = f.read()
+
+        res_pdf = self.client.post(
+            f"{self.gateway_url}/cases/{case_id}/bank-pdf",
+            files={"file": ("clean_statement.pdf", pdf_bytes, "application/pdf")},
+        )
+        self.assert_true(res_pdf.status_code == 200, "POST /cases/:id/bank-pdf HTTP 200")
+        pdf_res = res_pdf.json()
+        self.assert_true(pdf_res["status"] == "ANALYZED", "PDF status is ANALYZED")
+        report = pdf_res["report"]
+        self.assert_true(report["tampering_detected"] is False, "PDF report: zero tampering detected")
+        self.assert_true(report["math_audit_passed"] is True, "Running balance debit/credit math audit PASSED")
+        self.assert_true(len(report["font_outliers"]) == 0, "Zero font outliers detected")
+        self.assert_true(pdf_res["verdict"] == "ALLOW", "PDF verdict is ALLOW")
+
+        # 4. Borrower uploads on-device DPDP-masked ID
+        log_substep("2.3", "Borrower uploads on-device DPDP-redacted ID card")
+        dummy_id_path = FIXTURES_DIR / "sample_dummy_id.png"
+        with open(dummy_id_path, "rb") as f:
+            id_bytes = f.read()
+
+        masked_attrs = json.dumps(["AADHAAR_FIRST_8_DIGITS", "QR_CODE_DATA"])
+        res_id = self.client.post(
+            f"{self.gateway_url}/cases/{case_id}/id-card",
+            data={"masked_attributes": masked_attrs},
+            files={"file": ("redacted_id.png", id_bytes, "image/png")},
+        )
+        self.assert_true(res_id.status_code == 200, "POST /cases/:id/id-card HTTP 200")
+        id_rep = res_id.json()
+        self.assert_true(id_rep["dpdp_compliant"] is True, "DPDP compliance verified: sensitive PII masked")
+        self.assert_true(id_rep["face_preserved"] is True, "Face area preserved for biometric audit")
+
+        # 5. Borrower submits active color-flash liveness sequence
+        log_substep("2.4", "Borrower submits active color-flash selfie frames")
+        challenge = qr["flash_challenge"]
+        baseline = create_synthetic_face_frame((0, 0, 0))
+        flash1 = create_synthetic_face_frame((-3, 14, -3))
+        flash2 = create_synthetic_face_frame((-2, -2, 16))
+        flash3 = create_synthetic_face_frame((14, -4, 14))
+        frames_zip = create_frames_zip([baseline, flash1, flash2, flash3])
+
+        res_live = self.client.post(
+            f"{self.gateway_url}/cases/{case_id}/liveness",
+            data={"challenge": json.dumps(challenge)},
+            files={"frames": ("liveness_frames.zip", frames_zip, "application/zip")},
+        )
+        self.assert_true(res_live.status_code == 200, "POST /cases/:id/liveness HTTP 200")
+        live_res = res_live.json()
+        self.assert_true(live_res["status"] == "ANALYZED", "Liveness analysis status is ANALYZED")
+        l_rep = live_res["report"]
+        self.assert_true(l_rep["passed"] is True, "Liveness challenge PASSED")
+        self.assert_true(l_rep["verdict"] == "LIVE_HUMAN", "Liveness verdict is LIVE_HUMAN")
+        self.assert_true(l_rep["reflection_confidence"] >= 0.75, f"Confidence: {l_rep['reflection_confidence']:.2f} (>= 0.75)")
+
+        # 6. Retrieve full case dossier
+        log_substep("2.5", "Retrieve full case dossier and inspect Ed25519 Trust Attestation")
+        res_case = self.client.get(f"{self.gateway_url}/cases/{case_id}")
+        self.assert_true(res_case.status_code == 200, "GET /cases/:id HTTP 200")
+        dossier = res_case.json()
+        self.assert_true(dossier["status"] == "VERDICT_READY", "Dossier status transitioned to VERDICT_READY")
+        self.assert_true(dossier["verdict"] == "ALLOW", "Composite case verdict is ALLOW")
+        self.assert_true("trust_token" in dossier and dossier["trust_token"] is not None, "Ed25519 trust token issued")
+        token = dossier["trust_token"]
+        self.assert_true(token["header"]["alg"] == "Ed25519", "Trust token algorithm: Ed25519")
+        self.assert_true(token["header"]["typ"] == "PROOFRAIL-ATT", "Trust token type: PROOFRAIL-ATT")
+        self.assert_true(len(token["signature"]) == 128, f"Signature length: 128 hex chars (64 bytes)")
+        self.assert_true(len(token["public_key"]) == 64, f"Public key length: 64 hex chars (32 bytes)")
+
+        # 7. Cryptographic Ed25519 verification via trust endpoint
+        log_substep("2.6", "Verify Ed25519 Trust Token via public trust endpoint")
+        res_verify = self.client.post(
+            f"{self.gateway_url}/api/v1/trust/verify",
+            json={"trust_token": token},
+        )
+        self.assert_true(res_verify.status_code == 200, "POST /api/v1/trust/verify HTTP 200")
+        v_res = res_verify.json()
+        self.assert_true(v_res["is_valid"] is True, "Cryptographic signature is 100% authentic and verified")
+        self.assert_true(v_res["verdict"] == "ALLOW", "Verified verdict matches ALLOW")
+
+        # 8. Cryptographic tamper resistance test
+        log_substep("2.7", "Verify tamper-evidence: forged payload fails signature verification")
+        forged_token = copy.deepcopy(token)
+        forged_token["payload"]["borrower_id"] = "BOR-IMPOSTOR-999"  # Tampered field
+        res_tamper = self.client.post(
+            f"{self.gateway_url}/api/v1/trust/verify",
+            json={"trust_token": forged_token},
+        )
+        self.assert_true(res_tamper.status_code == 200, "POST /api/v1/trust/verify HTTP 200")
+        t_res = res_tamper.json()
+        self.assert_true(t_res["is_valid"] is False, "Forged payload signature verification FAILED as expected")
+
+        # 9. Underwriter records final approval decision
+        log_substep("2.8", "Underwriter approves pristine loan case")
+        dec_payload = {
+            "decision": "APPROVE",
+            "reason": "Authentic bank statement math and verified live human biometrics.",
+        }
+        res_dec = self.client.post(f"{self.gateway_url}/cases/{case_id}/decision", json=dec_payload)
+        self.assert_true(res_dec.status_code == 200, "POST /cases/:id/decision HTTP 200")
+        updated_case = res_dec.json()
+        self.assert_true(updated_case["status"] == "APPROVED", "Case state is APPROVED")
+        self.assert_true(updated_case["final_decision"] == "APPROVE", "Lender decision is APPROVE")
+
+        # 10. Verify WebSocket events received
+        time.sleep(0.5)
+        ws_events = recorder.stop()
+        event_types = [e.get("event") for e in ws_events]
+        log_info(f"WebSocket events captured ({len(ws_events)}): {event_types}")
+        self.assert_true("PDF_ANALYZED" in event_types, "WebSocket event PDF_ANALYZED received")
+        self.assert_true("ID_MASKED_UPLOADED" in event_types, "WebSocket event ID_MASKED_UPLOADED received")
+        self.assert_true("LIVENESS_ANALYZED" in event_types, "WebSocket event LIVENESS_ANALYZED received")
+        self.assert_true("VERDICT_ISSUED" in event_types, "WebSocket event VERDICT_ISSUED received")
+        self.assert_true("LENDER_DECISION" in event_types, "WebSocket event LENDER_DECISION received")
+
+        return updated_case
+
+    # =========================================================================
+    # Phase C: Hard Forgery & Balance Discrepancy Detection (Tampered Statement)
+    # =========================================================================
+    def test_forgery_detection_flow(self):
+        log_header("Stage 3: Hard Forgery Detection (Font Outlier + Balance Trap)")
+
+        # 1. Create fraud case
+        log_substep("3.1", "Lender creates case for suspicious applicant")
+        case_payload = {
+            "borrower_id": "BOR-FORGER-404",
+            "borrower_name": "Vikram Forger",
+            "requested_amount": 500000.0,
+        }
+        res_create = self.client.post(f"{self.gateway_url}/cases", json=case_payload)
+        self.assert_true(res_create.status_code == 201, "POST /cases HTTP 201 Created")
+        case = res_create.json()
+        case_id = case["id"]
+
+        # 2. Trigger demo acceleration / load tampered sample
+        log_substep("3.2", "Execute demo acceleration loading tampered statement")
+        res_sample = self.client.post(
+            f"{self.gateway_url}/cases/{case_id}/load-sample",
+            json={"sample_type": "tampered"},
+        )
+        if res_sample.status_code != 200:
+            log_fail(f"POST /cases/{case_id}/load-sample failed: HTTP {res_sample.status_code} - {res_sample.text}")
+        self.assert_true(res_sample.status_code == 200, f"POST /cases/:id/load-sample HTTP 200 (status: {res_sample.status_code})")
+        sample_data = res_sample.json()
+        case_obj = sample_data["case"]
+
+        # 3. Verify forensic detections
+        log_substep("3.3", "Verify forensic PDF X-Ray and row-by-row math discrepancy")
+        pdf_rep = case_obj["pdf_report"]
+        self.assert_true(pdf_rep["tampering_detected"] is True, "PDF tampering detected: TRUE")
+        self.assert_true(pdf_rep["producer_check_passed"] is False, "Producer check FAILED (iLovePDF detected)")
+        self.assert_true("iLovePDF" in pdf_rep["pdf_producer"], f"Producer: '{pdf_rep['pdf_producer']}'")
+        self.assert_true(pdf_rep["math_audit_passed"] is False, "Running balance math audit FAILED")
+
+        # Validate font outlier
+        outliers = pdf_rep["font_outliers"]
+        self.assert_true(len(outliers) >= 1, f"Found {len(outliers)} font outlier(s)")
+        courier_outliers = [fo for fo in outliers if "Courier" in fo.get("font_name", "")]
+        self.assert_true(len(courier_outliers) >= 1, "Detected forged Courier-Bold font on forged salary credit")
+        log_info(f"Detected outlier: '{courier_outliers[0]['text']}' in {courier_outliers[0]['font_name']}")
+
+        # Validate balance violation
+        failed_rows = [r for r in pdf_rep["balance_rows"] if not r["is_math_valid"]]
+        self.assert_true(len(failed_rows) >= 1, f"Found {len(failed_rows)} invalid balance row(s)")
+        discrepancy = max(r["discrepancy"] for r in failed_rows)
+        self.assert_true(abs(discrepancy - 100000.0) <= 0.05, f"Caught exact ₹100,000.00 balance discrepancy")
+
+        # Validate composite BLOCK verdict
+        self.assert_true(case_obj["verdict"] == "BLOCK", "Composite fraud firewall verdict is hard BLOCK")
+        self.assert_true(case_obj["composite_score"] >= 60.0, f"Risk score: {case_obj['composite_score']} (>= 60)")
+
+        # 4. Underwriter Rejection
+        log_substep("3.4", "Underwriter records REJECT decision based on fraud block")
+        dec_payload = {
+            "decision": "REJECT",
+            "reason": "Hard forgery detected: font outlier Courier-Bold and ₹100,000.00 running balance discrepancy.",
+        }
+        res_dec = self.client.post(f"{self.gateway_url}/cases/{case_id}/decision", json=dec_payload)
+        self.assert_true(res_dec.status_code == 200, "POST /cases/:id/decision HTTP 200")
+        rej_case = res_dec.json()
+        self.assert_true(rej_case["status"] == "REJECTED", "Case state transitioned to REJECTED")
+        self.assert_true(rej_case["final_decision"] == "REJECT", "Final lender decision: REJECT")
+
+    # =========================================================================
+    # Phase D: Biometric Anti-Spoofing & Replay Attack Detection
+    # =========================================================================
+    def test_liveness_spoof_detection(self):
+        log_header("Stage 4: Active Color-Flash Anti-Spoofing (Replay Attack Detection)")
+
+        # 1. Create case
+        res_create = self.client.post(
+            f"{self.gateway_url}/cases",
+            json={"borrower_id": "BOR-SPOOF-01", "borrower_name": "Static Replayer", "requested_amount": 100000.0},
+        )
+        self.assert_true(res_create.status_code == 201, "POST /cases HTTP 201 Created")
+        case_id = res_create.json()["id"]
+
+        # 2. Upload identical/static frames (simulating photo replay attack)
+        log_substep("4.1", "Submit identical static frames without screen reflection color shifts")
+        baseline = create_synthetic_face_frame((0, 0, 0))
+        replay_zip = create_frames_zip([baseline, baseline, baseline, baseline])
+
+        res_live = self.client.post(
+            f"{self.gateway_url}/cases/{case_id}/liveness",
+            files={"frames": ("replay.zip", replay_zip, "application/zip")},
+        )
+        self.assert_true(res_live.status_code == 200, "POST /cases/:id/liveness HTTP 200")
+        live_res = res_live.json()
+        l_rep = live_res["report"]
+        self.assert_true(l_rep["passed"] is False, "Anti-spoofing firewall PASSED check: FALSE")
+        self.assert_true(l_rep["verdict"] == "SPOOF_SUSPECTED", "Verdict is SPOOF_SUSPECTED")
+        self.assert_true(l_rep["reflection_confidence"] <= 0.25, f"Low reflection confidence: {l_rep['reflection_confidence']:.2f}")
+        self.assert_true(l_rep["risk_score"] >= 70.0, f"High spoof risk score: {l_rep['risk_score']}")
+
+    # =========================================================================
+    # Phase E: Queue Listing & Filtering Verification
+    # =========================================================================
+    def test_cases_queue(self):
+        log_header("Stage 5: Lender Dashboard Queue Listing & Filtering")
+        res = self.client.get(f"{self.gateway_url}/cases?limit=20")
+        self.assert_true(res.status_code == 200, "GET /cases HTTP 200")
+        data = res.json()
+        self.assert_true("cases" in data and "total" in data, "Response contains cases array and total count")
+        self.assert_true(data["total"] >= 3, f"Total cases recorded: {data['total']} (>= 3)")
+        log_info(f"Queue count: {data['total']} cases successfully tracked across lifecycle.")
+
+
+def start_local_service(cmd: List[str], cwd: Path, name: str) -> subprocess.Popen:
+    log_info(f"Starting {name} in background: {' '.join(cmd)}")
+    return subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        shell=False,
+    )
+
+
+def wait_for_url(url: str, timeout_seconds: int = 25) -> bool:
+    start_time = time.time()
+    while time.time() - start_time < timeout_seconds:
+        try:
+            r = httpx.get(url, timeout=1.0)
+            if r.status_code == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="ProofRail E2E Verification Suite")
+    parser.add_argument("--gateway-url", default="http://127.0.0.1:4000", help="ProofRail Gateway URL")
+    parser.add_argument("--forensics-url", default="http://127.0.0.1:8000", help="Python Forensics Worker URL")
+    parser.add_argument("--spawn-services", action="store_true", help="Auto-spawn services if not already running")
+    args = parser.parse_args()
+
+    ensure_fixtures_exist()
+
+    spawned_procs: List[subprocess.Popen] = []
+
+    # Check if services are already running; if not and spawn requested or needed, start them
+    forensics_up = wait_for_url(f"{args.forensics_url}/health", timeout_seconds=1)
+    gateway_up = wait_for_url(f"{args.gateway_url}/health", timeout_seconds=1)
+
+    python_exe = str(ROOT_DIR / "services" / "forensics" / ".venv" / "Scripts" / "python.exe")
+    if not os.path.exists(python_exe):
+        python_exe = sys.executable
+
+    cargo_exe = os.path.expanduser("~/.cargo/bin/cargo.exe")
+    if not os.path.exists(cargo_exe):
+        cargo_exe = "cargo"
+
+    if not forensics_up:
+        log_info("Python Forensics Worker not detected on :8000. Launching worker...")
+        proc_f = start_local_service(
+            [python_exe, "-m", "uvicorn", "services.forensics.main:app", "--port", "8000", "--host", "127.0.0.1"],
+            cwd=ROOT_DIR,
+            name="Python Forensics",
+        )
+        spawned_procs.append(proc_f)
+        if not wait_for_url(f"{args.forensics_url}/health", timeout_seconds=15):
+            print(f"{Colors.RED}Failed to reach Python Forensics at {args.forensics_url}/health{Colors.RESET}")
+            sys.exit(1)
+        log_success("Python Forensics online at port 8000.")
+
+    if not gateway_up:
+        log_info("Rust Gateway not detected on :4000. Launching gateway...")
+        # Check if pre-built target exists for instant start
+        built_target = ROOT_DIR / "services" / "gateway" / "target" / "debug" / "proofrail-gateway.exe"
+        if built_target.exists():
+            cmd_g = [str(built_target)]
+        else:
+            cmd_g = [cargo_exe, "run", "--manifest-path", "services/gateway/Cargo.toml"]
+
+        proc_g = start_local_service(cmd_g, cwd=ROOT_DIR, name="Rust Gateway")
+        spawned_procs.append(proc_g)
+        if not wait_for_url(f"{args.gateway_url}/health", timeout_seconds=25):
+            print(f"{Colors.RED}Failed to reach Rust Gateway at {args.gateway_url}/health{Colors.RESET}")
+            sys.exit(1)
+        log_success("Rust Gateway online at port 4000.")
+
+    verifier = E2EVerifier(gateway_url=args.gateway_url, forensics_url=args.forensics_url)
+    start_total_time = time.time()
+
+    try:
+        verifier.check_health()
+        verifier.test_pristine_borrower_journey()
+        verifier.test_forgery_detection_flow()
+        verifier.test_liveness_spoof_detection()
+        verifier.test_cases_queue()
+
+        total_elapsed = time.time() - start_total_time
+        log_header("Verification Results Summary")
+        print(f"  {Colors.BOLD}Total Checks Executed : {verifier.passed_tests + verifier.failed_tests}{Colors.RESET}")
+        print(f"  {Colors.GREEN}{Colors.BOLD}Passed Checks          : {verifier.passed_tests}{Colors.RESET}")
+        print(f"  {Colors.RED}{Colors.BOLD}Failed Checks          : {verifier.failed_tests}{Colors.RESET}")
+        print(f"  {Colors.CYAN}{Colors.BOLD}Total Duration         : {total_elapsed:.2f}s{Colors.RESET}")
+
+        if verifier.failed_tests == 0:
+            print(f"\n{Colors.BOLD}{Colors.GREEN}========================================================================{Colors.RESET}")
+            print(f"{Colors.BOLD}{Colors.GREEN}  PROMISES KEPT: ALL PROOFRAIL E2E PIPELINE LAYERS VERIFIED (100% PASS) {Colors.RESET}")
+            print(f"{Colors.BOLD}{Colors.GREEN}========================================================================{Colors.RESET}\n")
+            exit_code = 0
+        else:
+            print(f"\n{Colors.BOLD}{Colors.RED}E2E Verification Failed with {verifier.failed_tests} failure(s).{Colors.RESET}\n")
+            exit_code = 1
+
+    except Exception as e:
+        print(f"\n{Colors.BOLD}{Colors.RED}Unexpected E2E Execution Error: {e}{Colors.RESET}")
+        import traceback
+        traceback.print_exc()
+        exit_code = 1
+
+    finally:
+        for p in spawned_procs:
+            try:
+                p.terminate()
+                p.wait(timeout=2)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+
+    sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()
