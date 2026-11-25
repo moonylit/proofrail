@@ -394,6 +394,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -430,6 +432,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -466,6 +470,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -502,6 +508,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let id = IdMaskingReport {
@@ -556,6 +564,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -613,6 +623,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -658,6 +670,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         let (verdict, score, breakdown) = compute_composite_verdict(Some(&pdf), None, None);
@@ -710,6 +724,8 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            failed_rows: None,
+            annotations: None,
         };
 
         // Under balanced standard: 25.0 points triggers FLAG (thresholds: 25.0 flag, 70.0 block)

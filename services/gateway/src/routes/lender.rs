@@ -2,8 +2,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use axum::{
+    body::Body,
     extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
+    response::Response,
     Json,
 };
 use base64::Engine;
@@ -261,6 +263,10 @@ pub async fn load_sample(
         }
     };
 
+    // Persist exact PDF artifact so /cases/:id/artifacts/bank-pdf serves it cleanly
+    let _ = fs::create_dir_all(&state.upload_dir);
+    let _ = fs::write(state.upload_dir.join(format!("bank_statement_{}.pdf", case_id)), &bytes);
+
     // Forward to Python worker
     let worker_url = format!("{}/internal/analyze/pdf", state.forensics_url);
     let part = Part::bytes(bytes.clone())
@@ -445,4 +451,107 @@ pub async fn load_sample(
         message: "Sample loaded and analyzed successfully.".to_string(),
         case: updated_case,
     }))
+}
+
+fn build_no_store_response(bytes: Vec<u8>, content_type: &str, inline_filename: Option<&str>) -> Response {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store, no-cache, must-revalidate, max-age=0")
+        .header(header::PRAGMA, "no-cache");
+
+    if let Some(fname) = inline_filename {
+        builder = builder.header(
+            header::CONTENT_DISPOSITION,
+            format!("inline; filename=\"{}\"", fname),
+        );
+    }
+
+    builder
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+pub async fn get_case_bank_pdf_artifact(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let pdf_path = state.upload_dir.join(format!("bank_statement_{}.pdf", case_id));
+    match fs::read(&pdf_path) {
+        Ok(bytes) => Ok(build_no_store_response(
+            bytes,
+            "application/pdf",
+            Some(&format!("bank_statement_{}.pdf", case_id)),
+        )),
+        Err(_) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Uploaded bank statement PDF artifact not found for this case."})),
+        )),
+    }
+}
+
+pub async fn get_case_pdf_xray_artifact(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let img_path = state.upload_dir.join(format!("annotated_{}_page_1.png", case_id));
+    if let Ok(bytes) = fs::read(&img_path) {
+        return Ok(build_no_store_response(bytes, "image/png", None));
+    }
+
+    if let Ok(Some(case)) = db::get_case(&state.db, &case_id).await {
+        if let Some(pdf_rep) = case.pdf_report {
+            if let Some(first_page) = pdf_rep.annotated_pages.first() {
+                let raw_b64 = first_page.strip_prefix("data:image/png;base64,").unwrap_or(first_page);
+                if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(raw_b64) {
+                    return Ok(build_no_store_response(decoded, "image/png", None));
+                }
+            }
+        }
+    }
+
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": "Annotated PDF X-Ray image not found for this case."})),
+    ))
+}
+
+pub async fn get_case_id_card_artifact(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let img_path = state.upload_dir.join(format!("{}_id_card.png", case_id));
+    match fs::read(&img_path) {
+        Ok(bytes) => Ok(build_no_store_response(bytes, "image/png", None)),
+        Err(_) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Masked ID card image not found for this case."})),
+        )),
+    }
+}
+
+pub async fn get_case_id_ela_artifact(
+    State(state): State<AppState>,
+    AxumPath(case_id): AxumPath<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let img_path = state.upload_dir.join(format!("id_ela_{}.png", case_id));
+    if let Ok(bytes) = fs::read(&img_path) {
+        return Ok(build_no_store_response(bytes, "image/png", None));
+    }
+
+    if let Ok(Some(case)) = db::get_case(&state.db, &case_id).await {
+        if let Some(id_rep) = case.id_report {
+            if let Some(heatmap) = id_rep.ela_heatmap_base64 {
+                let raw_b64 = heatmap.strip_prefix("data:image/png;base64,").unwrap_or(&heatmap);
+                if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(raw_b64) {
+                    return Ok(build_no_store_response(decoded, "image/png", None));
+                }
+            }
+        }
+    }
+
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": "ID ELA heatmap artifact not found for this case."})),
+    ))
 }

@@ -90,6 +90,16 @@ export interface FontDetected {
   count: number;
 }
 
+export interface PdfAnnotation {
+  id: number;
+  type: string;
+  short_tag?: string | null;
+  label: string;
+  detail?: string | null;
+  page: number;
+  bbox: number[];
+}
+
 export interface ForensicPdfReport {
   case_id: string;
   file_name: string;
@@ -99,8 +109,10 @@ export interface ForensicPdfReport {
   pdf_producer: string;
   font_outliers: FontOutlier[];
   math_audit_passed: boolean;
+  failed_rows?: number | null;
   balance_rows: BalanceAuditRow[];
   annotated_pages: string[];
+  annotations?: PdfAnnotation[] | null;
   risk_score: number;
   verdict?: string | null;
   reasons?: string[] | null;

@@ -11,17 +11,20 @@ import {
   FileText,
   Maximize2,
   QrCode,
+  RotateCcw,
   ScanFace,
   ShieldAlert,
   ShieldCheck,
   X,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { BorrowerQrModal } from '../components/BorrowerQrModal';
 import { LenderLayout } from '../components/LenderLayout';
 import { CaseStatusBadge, CheckDot, VerdictBadge } from '../components/StatusBadge';
 import { useCaseStream } from '../hooks/useGatewayStreams';
-import { getCase, resolveAssetUrl, submitDecision, verifyTrustToken } from '../lib/api';
+import { apiUrl, getCase, resolveAssetUrl, submitDecision, verifyTrustToken } from '../lib/api';
 import { formatInr, formatScore, formatShortDate, normalizeBase64Image } from '../lib/format';
 import {
   deriveIdStatus,
@@ -33,6 +36,14 @@ import {
 } from '../types/proofrail';
 
 type DetailTab = 'pdf' | 'id' | 'liveness' | 'trust';
+type PdfViewMode = 'xray' | 'original';
+
+interface PlainFraudReason {
+  points?: number;
+  title: string;
+  detail: string;
+  severity: 'block' | 'flag';
+}
 
 function colorLabel(hex: string): string {
   const upper = hex.trim().toUpperCase();
@@ -54,8 +65,12 @@ export function CaseDetailPage() {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
 
+  // PDF X-Ray vs Original Uploaded PDF viewer
+  const [pdfViewMode, setPdfViewMode] = useState<PdfViewMode>('xray');
   const [pdfPageIdx, setPdfPageIdx] = useState(0);
+  const [xrayZoom, setXrayZoom] = useState(1);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+
   const [idViewMode, setIdViewMode] = useState<'masked' | 'ela'>('masked');
 
   const [copiedCert, setCopiedCert] = useState(false);
@@ -82,18 +97,134 @@ export function CaseDetailPage() {
 
   const { wsConnected } = useCaseStream(caseId, loadCase, 3000);
 
+  const pdfCacheKey = loanCase?.pdf_report?.sha256 || `${loanCase?.id || ''}_pdf`;
+  const idCacheKey = loanCase?.id_report?.sha256 || `${loanCase?.id || ''}_id`;
+
   const annotatedPages = useMemo(() => {
-    const raw = loanCase?.pdf_report?.annotated_pages ?? [];
-    if (raw.length === 0) return [];
-    const hasInlineFirst = raw[0]?.startsWith('data:image');
-    const filtered = raw.filter((item, idx) => {
-      if (hasInlineFirst && idx > 0 && item.includes(`annotated_${loanCase?.id}_page_1.png`)) {
-        return false;
-      }
-      return true;
-    });
-    return filtered.map((u) => resolveAssetUrl(u));
+    const pdf = loanCase?.pdf_report;
+    if (!pdf || !loanCase) return [];
+    const raw = pdf.annotated_pages ?? [];
+    const inlinePages = raw.filter((item) => item.startsWith('data:image'));
+    if (inlinePages.length > 0) {
+      return inlinePages;
+    }
+    return [apiUrl(`/cases/${loanCase.id}/artifacts/pdf-xray?v=${encodeURIComponent(pdfCacheKey)}`)];
+  }, [loanCase, pdfCacheKey]);
+
+  const originalPdfUrl = loanCase
+    ? apiUrl(`/cases/${loanCase.id}/artifacts/bank-pdf?v=${encodeURIComponent(pdfCacheKey)}`)
+    : '';
+
+  const mathMismatchCount = useMemo(() => {
+    const pdf = loanCase?.pdf_report;
+    if (!pdf) return 0;
+    const rowFailures = pdf.balance_rows.filter((r) => !r.is_math_valid).length;
+    return Math.max(pdf.failed_rows ?? 0, rowFailures);
   }, [loanCase]);
+
+  const tamperSignalsCount = useMemo(() => {
+    const pdf = loanCase?.pdf_report;
+    if (!pdf) return 0;
+    let count = 0;
+    if (pdf.whiteout_detected) count += 1;
+    count += pdf.font_outliers.length;
+    if (pdf.incremental_edits_detected) count += 1;
+    if (!pdf.producer_check_passed) count += 1;
+    if (pdf.cashflow_analysis?.verdict && pdf.cashflow_analysis.verdict !== 'CLEAN') count += 1;
+    if (pdf.repeat_submission) count += 1;
+    return count;
+  }, [loanCase]);
+
+  const pdfBlockReasons = useMemo((): PlainFraudReason[] => {
+    if (!loanCase?.pdf_report) return [];
+    const pdf = loanCase.pdf_report;
+    const list: PlainFraudReason[] = [];
+
+    const pointsForSignal = (code: string): number | undefined =>
+      loanCase.score_breakdown?.find((s) => s.signal === code)?.points;
+
+    if (pdf.whiteout_detected) {
+      const whiteoutAnn = pdf.annotations?.find((a) => a.type === 'WHITEOUT');
+      list.push({
+        points: pointsForSignal('PDF_STRUCTURAL_TAMPERING') ?? 30,
+        title: `Whiteout Cover-Up Detected (Page ${whiteoutAnn?.page ?? 1})`,
+        detail:
+          whiteoutAnn?.detail ||
+          pdf.reasons?.find((r) => r.toLowerCase().includes('whiteout')) ||
+          'Opaque white rectangle pasted over original text with new numeric layer drawn on top.',
+        severity: 'block',
+      });
+    }
+
+    if (mathMismatchCount > 0 || !pdf.math_audit_passed) {
+      const badRow = pdf.balance_rows.find((r) => !r.is_math_valid);
+      const mathDetail = badRow
+        ? `Row ${badRow.row_index + 1} (${badRow.description || badRow.date}): Opening ${formatInr(badRow.previous_balance)} ${badRow.transaction_type === 'CREDIT' ? '+' : '-'} ${formatInr(badRow.amount)} should equal ${formatInr(badRow.calculated_balance)}, but statement shows ${formatInr(badRow.reported_balance)} (off by ${formatInr(badRow.discrepancy)}).`
+        : `Running balance arithmetic failed on ${mathMismatchCount} row(s).`;
+      list.push({
+        points: pointsForSignal('MATH_VIOLATION') ?? 35,
+        title: `Running Balance Math Failed (${mathMismatchCount} mismatch row${mathMismatchCount === 1 ? '' : 's'})`,
+        detail: mathDetail,
+        severity: 'block',
+      });
+    }
+
+    if (pdf.font_outliers.length > 0) {
+      const first = pdf.font_outliers[0];
+      list.push({
+        points: pointsForSignal('FONT_OUTLIER') ?? 25,
+        title: `Font Substitution Detected (${pdf.font_outliers.length} span${pdf.font_outliers.length === 1 ? '' : 's'})`,
+        detail: `Text "${first.text}" on page ${first.page} uses mismatched font ${first.font_name} (${first.font_size}pt).`,
+        severity: 'flag',
+      });
+    }
+
+    if (pdf.incremental_edits_detected) {
+      list.push({
+        points: pointsForSignal('PDF_STRUCTURAL_TAMPERING') ?? 25,
+        title: 'Incremental PDF Edit Detected',
+        detail: `File contains ${pdf.eof_count ?? 2} save revisions (%%EOF markers), typical of post-export PDF modification.`,
+        severity: 'block',
+      });
+    }
+
+    if (!pdf.producer_check_passed) {
+      const creator = (pdf.raw_metadata as Record<string, unknown> | null | undefined)?.creator;
+      const toolLabel =
+        creator && creator !== 'None' ? `${pdf.pdf_producer} (${String(creator)})` : pdf.pdf_producer;
+      list.push({
+        points: pointsForSignal('SUSPICIOUS_PDF_PRODUCER') ?? 20,
+        title: 'Editing Software Fingerprint',
+        detail: `Statement metadata indicates editing software: ${toolLabel}.`,
+        severity: 'flag',
+      });
+    }
+
+    if (pdf.repeat_submission) {
+      list.push({
+        points: pointsForSignal('DUPLICATE_CROSS_CASE_HASH') ?? 60,
+        title: 'Duplicate Document Hash Across Prior Cases',
+        detail: `Identical statement SHA-256 already submitted in case(s): ${(pdf.matched_case_ids || []).join(', ')}.`,
+        severity: 'block',
+      });
+    }
+
+    if (pdf.cashflow_analysis?.verdict && pdf.cashflow_analysis.verdict !== 'CLEAN') {
+      list.push({
+        points:
+          pointsForSignal('CIRCULAR_CASHFLOW_FRAUD') ??
+          pointsForSignal('SUSPICIOUS_CASHFLOW_ANOMALY') ??
+          30,
+        title: `Cashflow Anomaly (${pdf.cashflow_analysis.verdict})`,
+        detail:
+          pdf.cashflow_analysis.reasons[0] ||
+          `Circular transfer pairs: ${pdf.cashflow_analysis.circular_transfers.length}`,
+        severity: pdf.cashflow_analysis.verdict === 'CIRCULAR_FRAUD' ? 'block' : 'flag',
+      });
+    }
+
+    return list;
+  }, [loanCase, mathMismatchCount]);
 
   const compositeReasons = useMemo(() => {
     if (!loanCase) return [];
@@ -193,8 +324,13 @@ export function CaseDetailPage() {
   const idStatus = deriveIdStatus(idRep);
   const liveStatus = deriveLivenessStatus(live);
 
-  const maskedIdUrl = idRep ? resolveAssetUrl(`/static/${loanCase.id}_id_card.png`) : '';
-  const elaHeatmapUrl = normalizeBase64Image(idRep?.ela_heatmap_base64);
+  const maskedIdUrl = idRep
+    ? resolveAssetUrl(`/cases/${loanCase.id}/artifacts/id-card?v=${encodeURIComponent(idCacheKey)}`)
+    : '';
+  const elaHeatmapUrl = idRep
+    ? normalizeBase64Image(idRep.ela_heatmap_base64) ||
+      resolveAssetUrl(`/cases/${loanCase.id}/artifacts/id-ela?v=${encodeURIComponent(idCacheKey)}`)
+    : '';
   const crossDoc = loanCase.cross_doc_consistency ?? pdf?.cross_doc_consistency;
 
   return (
@@ -388,37 +524,145 @@ export function CaseDetailPage() {
                   />
                 ) : (
                   <div className="space-y-6">
+                    {/* 4 Fixed Top KPI Cards */}
                     <div className="grid gap-4 sm:grid-cols-4">
-                      <MetricBox label="PDF Verdict" value={pdf.verdict || pdfStatus || 'ANALYZED'} />
-                      <MetricBox label="PDF Risk Score" value={formatScore(pdf.risk_score)} mono />
                       <MetricBox
-                        label="Font Outliers"
-                        value={`${pdf.font_outliers.length}`}
+                        label="PDF Verdict"
+                        value={pdf.verdict || pdfStatus || 'ANALYZED'}
+                        tone={
+                          pdf.verdict === 'BLOCK'
+                            ? 'danger'
+                            : pdf.verdict === 'FLAG'
+                              ? 'warn'
+                              : 'clean'
+                        }
+                      />
+                      <MetricBox
+                        label="PDF Risk Score"
+                        value={formatScore(pdf.risk_score)}
                         mono
-                        tone={pdf.font_outliers.length > 0 ? 'danger' : 'clean'}
+                        tone={
+                          pdf.risk_score >= 60
+                            ? 'danger'
+                            : pdf.risk_score >= 20
+                              ? 'warn'
+                              : 'clean'
+                        }
+                      />
+                      <MetricBox
+                        label="Tamper Signals"
+                        value={`${tamperSignalsCount}`}
+                        mono
+                        tone={
+                          tamperSignalsCount > 0
+                            ? 'danger'
+                            : pdf.verdict === 'ALLOW'
+                              ? 'clean'
+                              : 'warn'
+                        }
                       />
                       <MetricBox
                         label="Math Mismatches"
-                        value={`${pdf.balance_rows.filter((r) => !r.is_math_valid).length}`}
+                        value={`${mathMismatchCount}`}
                         mono
-                        tone={pdf.math_audit_passed ? 'clean' : 'danger'}
+                        tone={
+                          mathMismatchCount > 0 || !pdf.math_audit_passed
+                            ? 'danger'
+                            : pdf.verdict === 'ALLOW'
+                              ? 'clean'
+                              : undefined
+                        }
                       />
                     </div>
 
-                    {annotatedPages.length > 0 && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h3 className="text-sm font-semibold text-zinc-950">
-                              Annotated PDF X-Ray
-                            </h3>
-                            <p className="text-xs text-slate-500">
-                              Red bounding boxes highlight mismatched font families/sizes or suspected whiteouts.
-                            </p>
-                          </div>
+                    {/* Prominent "Why This Document Was Blocked / Flagged" Panel */}
+                    {(pdf.verdict === 'BLOCK' ||
+                      pdf.verdict === 'FLAG' ||
+                      pdfBlockReasons.length > 0) && (
+                      <div
+                        className={`rounded-xl border p-5 ${
+                          pdf.verdict === 'BLOCK'
+                            ? 'border-red-300 bg-red-50/80 text-red-950'
+                            : 'border-amber-300 bg-amber-50/80 text-amber-950'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
+                            <ShieldAlert
+                              className={`h-5 w-5 ${
+                                pdf.verdict === 'BLOCK' ? 'text-red-700' : 'text-amber-700'
+                              }`}
+                            />
+                            <h3 className="text-sm font-semibold">
+                              {pdf.verdict === 'BLOCK'
+                                ? 'Why This Document Was Blocked'
+                                : 'Detected Fraud Signals'}
+                            </h3>
+                          </div>
+                          <span className="font-mono text-xs font-semibold">
+                            {pdf.file_name}
+                          </span>
+                        </div>
+
+                        <ul className="mt-3 space-y-2.5">
+                          {pdfBlockReasons.map((item, idx) => (
+                            <li
+                              key={idx}
+                              className="flex flex-col gap-1 rounded-lg border border-black/10 bg-white/85 px-3.5 py-2.5 text-xs sm:flex-row sm:items-start sm:gap-3"
+                            >
+                              {item.points !== undefined && (
+                                <span
+                                  className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                                    item.severity === 'block'
+                                      ? 'bg-red-100 text-red-800'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  +{item.points} pts
+                                </span>
+                              )}
+                              <div>
+                                <div className="font-semibold text-zinc-950">{item.title}</div>
+                                <div className="mt-0.5 text-slate-700">{item.detail}</div>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Full-Width X-Ray Viewer vs Original Uploaded PDF Switcher */}
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1">
+                          <button
+                            type="button"
+                            onClick={() => setPdfViewMode('xray')}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                              pdfViewMode === 'xray'
+                                ? 'bg-zinc-950 text-white'
+                                : 'text-slate-600 hover:text-zinc-950'
+                            }`}
+                          >
+                            Forensic X-Ray (Marked)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPdfViewMode('original')}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                              pdfViewMode === 'original'
+                                ? 'bg-zinc-950 text-white'
+                                : 'text-slate-600 hover:text-zinc-950'
+                            }`}
+                          >
+                            Original Uploaded PDF
+                          </button>
+                        </div>
+
+                        {pdfViewMode === 'xray' ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {annotatedPages.length > 1 && (
-                              <div className="flex gap-1">
+                              <div className="mr-1 flex gap-1">
                                 {annotatedPages.map((_, i) => (
                                   <button
                                     key={i}
@@ -437,70 +681,123 @@ export function CaseDetailPage() {
                             )}
                             <button
                               type="button"
-                              onClick={() => setZoomedImageUrl(annotatedPages[pdfPageIdx] || annotatedPages[0])}
+                              onClick={() => setXrayZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-zinc-800 hover:bg-slate-50"
+                              aria-label="Zoom out"
+                            >
+                              <ZoomOut className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="font-mono text-xs text-slate-700">
+                              {Math.round(xrayZoom * 100)}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setXrayZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-zinc-800 hover:bg-slate-50"
+                              aria-label="Zoom in"
+                            >
+                              <ZoomIn className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setXrayZoom(1)}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 hover:bg-slate-50"
                             >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>Reset</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomedImageUrl(annotatedPages[pdfPageIdx] || annotatedPages[0])
+                              }
+                              className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-800"
+                            >
                               <Maximize2 className="h-3.5 w-3.5" />
-                              <span>Zoom</span>
+                              <span>Full Screen</span>
                             </button>
                           </div>
-                        </div>
-                        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-                          <img
-                            src={annotatedPages[pdfPageIdx] || annotatedPages[0]}
-                            alt={`Annotated PDF page ${pdfPageIdx + 1}`}
-                            className="mx-auto max-h-[540px] w-auto object-contain"
-                          />
-                        </div>
+                        ) : (
+                          <a
+                            href={originalPdfUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800"
+                          >
+                            <span>Open PDF in New Tab</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
                       </div>
-                    )}
+
+                      {pdfViewMode === 'xray' ? (
+                        <div className="space-y-3">
+                          <div className="overflow-auto rounded-lg border border-slate-200 bg-white p-2">
+                            <img
+                              key={pdfCacheKey}
+                              src={annotatedPages[pdfPageIdx] || annotatedPages[0]}
+                              alt={`Annotated PDF page ${pdfPageIdx + 1}`}
+                              style={{ width: `${Math.round(xrayZoom * 100)}%`, maxWidth: 'none' }}
+                              className="mx-auto block h-auto rounded"
+                            />
+                          </div>
+
+                          {pdf.annotations && pdf.annotations.length > 0 && (
+                            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+                              <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                Numbered X-Ray Callouts ({pdf.annotations.length})
+                              </div>
+                              <ul className="mt-2 space-y-2 text-xs">
+                                {pdf.annotations.map((ann) => (
+                                  <li key={ann.id} className="flex items-start gap-2.5">
+                                    <span className="inline-flex shrink-0 items-center rounded bg-red-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                                      #{ann.id}
+                                    </span>
+                                    <div>
+                                      <span className="font-semibold text-zinc-950">{ann.label}</span>
+                                      {ann.detail && (
+                                        <span className="ml-1.5 text-slate-600">— {ann.detail}</span>
+                                      )}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <iframe
+                          key={originalPdfUrl}
+                          src={originalPdfUrl}
+                          title="Original Uploaded Bank Statement PDF"
+                          className="h-[720px] w-full rounded-lg border border-slate-200 bg-white"
+                        />
+                      )}
+                    </div>
 
                     <div className="grid gap-4 lg:grid-cols-2">
                       <div className="rounded-xl border border-slate-200 p-4">
-                        <h3 className="text-sm font-semibold text-zinc-950">Forensic Findings</h3>
-                        <ul className="mt-3 space-y-2 text-xs text-slate-700">
-                          {(!pdf.reasons || pdf.reasons.length === 0) &&
-                          !pdf.whiteout_detected &&
-                          !pdf.incremental_edits_detected ? (
-                            <li className="text-emerald-700">
-                              No font spoofing, incremental tampering, or whiteout overlays detected.
-                            </li>
-                          ) : (
-                            <>
-                              {pdf.reasons?.map((f, i) => (
-                                <li key={i} className="flex items-start gap-2">
-                                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                                  <span>{f}</span>
-                                </li>
-                              ))}
-                              {pdf.whiteout_detected && (
-                                <li className="flex items-start gap-2 text-red-700">
-                                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-red-600" />
-                                  <span>Whiteout overlay or hidden annotation detected on PDF canvas.</span>
-                                </li>
-                              )}
-                              {pdf.incremental_edits_detected && (
-                                <li className="flex items-start gap-2 text-amber-800">
-                                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-600" />
-                                  <span>
-                                    Multiple PDF EOF revisions detected ({pdf.eof_count ?? 2} incremental saves).
-                                  </span>
-                                </li>
-                              )}
-                            </>
-                          )}
-                        </ul>
-                        {crossDoc && (
-                          <div className="mt-4 border-t border-slate-200 pt-3 text-xs">
-                            <div className="font-semibold text-zinc-900">Account Holder Cross-Check</div>
-                            <div className="mt-1 text-slate-600">
-                              Status: <span className="font-mono font-semibold text-zinc-900">{crossDoc.status}</span>{' '}
-                              (Match {Math.round(crossDoc.match_score)}%)
+                        <h3 className="text-sm font-semibold text-zinc-950">Account Holder &amp; Summary</h3>
+                        {crossDoc ? (
+                          <div className="mt-3 space-y-1 text-xs text-slate-700">
+                            <div>
+                              Cross-Doc Status:{' '}
+                              <span className="font-mono font-semibold text-zinc-950">
+                                {crossDoc.status}
+                              </span>{' '}
+                              ({Math.round(crossDoc.match_score)}% match)
                             </div>
                             {crossDoc.reasons[0] && (
-                              <div className="mt-1 text-slate-500">{crossDoc.reasons[0]}</div>
+                              <div className="text-slate-600">{crossDoc.reasons[0]}</div>
                             )}
                           </div>
+                        ) : (
+                          <p className="mt-3 text-xs text-slate-600">
+                            Account holder extracted:{' '}
+                            <span className="font-mono font-semibold text-zinc-900">
+                              {pdf.account_holder_name || 'Not extracted'}
+                            </span>
+                          </p>
                         )}
                       </div>
 
@@ -531,11 +828,6 @@ export function CaseDetailPage() {
                               <span className="text-slate-500">PDF EOF Revisions</span>
                               <span className="font-mono font-medium">{pdf.eof_count ?? 1}</span>
                             </div>
-                            {pdf.cashflow_analysis.reasons.map((flag, i) => (
-                              <div key={i} className="rounded-md bg-amber-50 px-2.5 py-1.5 text-amber-800">
-                                {flag}
-                              </div>
-                            ))}
                           </div>
                         ) : (
                           <p className="mt-3 text-xs text-slate-500">
@@ -655,7 +947,7 @@ export function CaseDetailPage() {
                 {!idRep ? (
                   <EmptyWaitingCard
                     title="Waiting for Borrower ID Card"
-                    description="The borrower masks sensitive ID digits on their own device before sending the image for Error Level Analysis."
+                    description="The borrower draws redactions directly on their own device before sending the image for Error Level Analysis."
                     onShowQr={() => setQrOpen(true)}
                   />
                 ) : (
@@ -723,6 +1015,7 @@ export function CaseDetailPage() {
                         {idViewMode === 'masked' ? (
                           maskedIdUrl ? (
                             <img
+                              key={maskedIdUrl}
                               src={maskedIdUrl}
                               alt="Masked Borrower ID"
                               className="max-h-96 w-auto rounded object-contain"
@@ -732,6 +1025,7 @@ export function CaseDetailPage() {
                           )
                         ) : elaHeatmapUrl ? (
                           <img
+                            key={elaHeatmapUrl}
                             src={elaHeatmapUrl}
                             alt="ELA Forgery Heatmap"
                             className="max-h-96 w-auto rounded object-contain"
@@ -1044,7 +1338,7 @@ export function CaseDetailPage() {
 
       {zoomedImageUrl && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/85 p-4"
           onClick={() => setZoomedImageUrl(null)}
         >
           <button
@@ -1058,7 +1352,7 @@ export function CaseDetailPage() {
           <img
             src={zoomedImageUrl}
             alt="Zoomed Forensic View"
-            className="max-h-[90vh] max-w-[95vw] rounded-lg bg-white object-contain shadow-2xl"
+            className="max-h-[92vh] max-w-[96vw] rounded-lg bg-white object-contain shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           />
         </div>
@@ -1080,16 +1374,16 @@ function MetricBox({
 }) {
   const toneCls =
     tone === 'clean'
-      ? 'border-emerald-200 bg-emerald-50/50 text-emerald-900'
+      ? 'border-emerald-300 bg-emerald-50/60 text-emerald-950'
       : tone === 'warn'
-        ? 'border-amber-200 bg-amber-50/50 text-amber-900'
+        ? 'border-amber-300 bg-amber-50/60 text-amber-950'
         : tone === 'danger'
-          ? 'border-red-200 bg-red-50/50 text-red-900'
+          ? 'border-red-300 bg-red-50/70 text-red-950'
           : 'border-slate-200 bg-slate-50/60 text-zinc-950';
 
   return (
     <div className={`rounded-xl border p-3.5 ${toneCls}`}>
-      <div className="text-[11px] font-semibold uppercase tracking-wide opacity-70">{label}</div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide opacity-75">{label}</div>
       <div className={`mt-1 text-base font-semibold ${mono ? 'font-mono' : ''}`}>{value}</div>
     </div>
   );

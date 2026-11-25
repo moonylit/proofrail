@@ -143,6 +143,21 @@ pub struct CrossDocConsistency {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfAnnotation {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub annotation_type: String,
+    #[serde(default)]
+    pub short_tag: Option<String>,
+    pub label: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    pub page: i64,
+    #[serde(default)]
+    pub bbox: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForensicPdfReport {
     pub case_id: String,
     pub file_name: String,
@@ -152,8 +167,14 @@ pub struct ForensicPdfReport {
     pub pdf_producer: String,
     pub font_outliers: Vec<FontOutlier>,
     pub math_audit_passed: bool,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_rows: Option<i64>,
     pub balance_rows: Vec<BalanceAuditRow>,
     pub annotated_pages: Vec<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Vec<PdfAnnotation>>,
     pub risk_score: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,

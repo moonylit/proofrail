@@ -3,6 +3,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use axum::{
+    extract::Request,
+    http::{header, HeaderValue},
+    middleware::{self, Next},
+    response::Response,
     routing::{delete, get, post},
     Json, Router,
 };
@@ -90,6 +94,16 @@ async fn download_borrower_apk() -> Result<axum::response::Response, (axum::http
     }
 }
 
+async fn no_store_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
+    );
+    res.headers_mut().insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    res
+}
+
 pub fn create_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -106,6 +120,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/cases/:id", get(get_case_by_id))
         .route("/cases/:id/decision", post(record_decision))
         .route("/cases/:id/load-sample", post(load_sample))
+        // Case artifacts (Cache-Control: no-store)
+        .route("/cases/:id/artifacts/bank-pdf", get(get_case_bank_pdf_artifact))
+        .route("/cases/:id/artifacts/pdf-xray", get(get_case_pdf_xray_artifact))
+        .route("/cases/:id/artifacts/id-card", get(get_case_id_card_artifact))
+        .route("/cases/:id/artifacts/id-ela", get(get_case_id_ela_artifact))
         // Borrower routes
         .route("/cases/:id/bank-pdf", post(upload_bank_pdf))
         .route("/cases/:id/id-card", post(upload_id_card))
@@ -135,9 +154,15 @@ pub fn create_router(state: AppState) -> Router {
         .route("/ws/cases/:id", get(ws_case_handler))
         .route("/ws/feed", get(ws_feed_handler))
         .route("/ws/lender", get(ws_feed_handler))
-        // Static file serving for uploads and annotated images
-        .nest_service("/static", ServeDir::new(&upload_dir))
-        .nest_service("/uploads", ServeDir::new(&upload_dir));
+        // Static file serving for uploads and annotated images (no-store caching)
+        .nest_service(
+            "/static",
+            axum::routing::get_service(ServeDir::new(&upload_dir)).layer(middleware::from_fn(no_store_headers)),
+        )
+        .nest_service(
+            "/uploads",
+            axum::routing::get_service(ServeDir::new(&upload_dir)).layer(middleware::from_fn(no_store_headers)),
+        );
 
     let web_candidates = [
         PathBuf::from("apps/web/dist"),

@@ -158,10 +158,17 @@ def test_whiteout_and_incremental_pdf_forensics(sample_files):
     assert report["incremental_edits_detected"] is True
     assert report["eof_count"] >= 2
     assert report["whiteout_detected"] is True
+    assert report["math_audit_passed"] is False
+    assert report["failed_rows"] >= 1
     assert report["verdict"] == "BLOCK"
     assert report["risk_score"] >= 60.0
     assert any("Incremental revision detected" in r for r in report["reasons"])
     assert any("Whiteout / hidden text layer detected" in r for r in report["reasons"])
+    assert len(report.get("annotations", [])) >= 2
+    assert report["annotations"][0]["id"] == 1
+    png_b64 = report["annotated_pages"][0].split(",", 1)[1]
+    xray_img = Image.open(io.BytesIO(base64.b64decode(png_b64)))
+    assert xray_img.width >= 1100
 
 
 def test_id_forensics_clean_dpdp_card(sample_files):

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Camera,
@@ -11,6 +11,11 @@ import {
   Smartphone,
   Upload,
 } from 'lucide-react';
+import {
+  exportRedactedIdBlob,
+  IdRedactionCanvas,
+  type MaskAction,
+} from '../components/IdRedactionCanvas';
 import { WebcamLivenessModal } from '../components/WebcamLivenessModal';
 import { useCaseStream } from '../hooks/useGatewayStreams';
 import {
@@ -44,13 +49,9 @@ export function BorrowerPortalPage() {
   const [pdfMessage, setPdfMessage] = useState<string | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
-  // Step 2: ID Card + On-Device Canvas Masking
-  const idCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const loadedIdImgRef = useRef<HTMLImageElement | null>(null);
-  const [hasIdPreview, setHasIdPreview] = useState(false);
-  const [dpdpMaskEnabled, setDpdpMaskEnabled] = useState(true);
-  const [maskPositionPct, setMaskPositionPct] = useState(62);
-  const [maskThicknessPct, setMaskThicknessPct] = useState(12);
+  // Step 2: ID Card + Interactive On-Device Canvas Redaction
+  const [loadedIdImage, setLoadedIdImage] = useState<HTMLImageElement | null>(null);
+  const [maskActions, setMaskActions] = useState<MaskAction[]>([]);
   const [idUploading, setIdUploading] = useState(false);
   const [idMessage, setIdMessage] = useState<string | null>(null);
   const [idError, setIdError] = useState<string | null>(null);
@@ -82,38 +83,6 @@ export function BorrowerPortalPage() {
   }, [caseId, loadCase]);
 
   useCaseStream(caseId, loadCase, 2500);
-
-  // Redraw ID canvas whenever masking controls change
-  const renderIdCanvas = useCallback(() => {
-    const img = loadedIdImgRef.current;
-    const canvas = idCanvasRef.current;
-    if (!img || !canvas) return;
-
-    const maxWidth = 900;
-    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-    canvas.width = Math.max(1, Math.round(img.width * scale));
-    canvas.height = Math.max(1, Math.round(img.height * scale));
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-
-    if (dpdpMaskEnabled) {
-      const barHeight = Math.max(12, Math.round((canvas.height * maskThicknessPct) / 100));
-      const maxTop = canvas.height - barHeight;
-      const barTop = Math.min(maxTop, Math.max(0, Math.round((canvas.height * maskPositionPct) / 100)));
-      const sideMargin = Math.round(canvas.width * 0.06);
-      const barWidth = Math.max(20, canvas.width - sideMargin * 2);
-
-      ctx.fillStyle = '#09090B';
-      ctx.fillRect(sideMargin, barTop, barWidth, barHeight);
-    }
-  }, [dpdpMaskEnabled, maskPositionPct, maskThicknessPct]);
-
-  useEffect(() => {
-    renderIdCanvas();
-  }, [renderIdCanvas]);
 
   const handleEntrySubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -156,12 +125,9 @@ export function BorrowerPortalPage() {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      loadedIdImgRef.current = img;
-      setHasIdPreview(true);
-      window.setTimeout(() => {
-        renderIdCanvas();
-        URL.revokeObjectURL(objectUrl);
-      }, 0);
+      setLoadedIdImage(img);
+      setMaskActions([]);
+      URL.revokeObjectURL(objectUrl);
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
@@ -170,24 +136,22 @@ export function BorrowerPortalPage() {
     img.src = objectUrl;
   };
 
-  const handleUploadMaskedId = async () => {
-    if (!caseId || !idCanvasRef.current || !hasIdPreview) return;
+  const handleUploadMaskedId = async (allowUnmasked = false) => {
+    if (!caseId || !loadedIdImage) return;
     setIdUploading(true);
     setIdError(null);
     setIdMessage(null);
 
     try {
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        idCanvasRef.current?.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Could not export masked ID image.'))),
-          'image/jpeg',
-          0.92,
-        );
-      });
-
-      const maskedAttrs = dpdpMaskEnabled ? ['aadhaar_number', 'id_number'] : [];
+      const effectiveActions = allowUnmasked ? [] : maskActions;
+      const blob = await exportRedactedIdBlob(loadedIdImage, effectiveActions);
+      const maskedAttrs = effectiveActions.length > 0 ? ['aadhaar_number', 'id_number'] : [];
       await uploadIdCard(caseId, blob, maskedAttrs, 'masked_id.jpg');
-      setIdMessage('Masked ID image uploaded securely.');
+      setIdMessage(
+        effectiveActions.length > 0
+          ? 'Redacted ID image uploaded securely.'
+          : 'Original ID image uploaded.',
+      );
       await loadCase();
     } catch (err) {
       setIdError(err instanceof Error ? err.message : 'Unable to upload ID image.');
@@ -409,7 +373,7 @@ export function BorrowerPortalPage() {
           <div className="mt-4 space-y-3">
             <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-3 text-xs hover:bg-slate-100/70">
               <span className="font-medium text-zinc-800">
-                {hasIdPreview ? 'Choose a different ID photo...' : 'Select or capture ID card photo...'}
+                {loadedIdImage ? 'Choose a different ID photo...' : 'Select or capture ID card photo...'}
               </span>
               <span className="ml-2 shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-zinc-800">
                 Select Photo
@@ -422,56 +386,12 @@ export function BorrowerPortalPage() {
               />
             </label>
 
-            {hasIdPreview && (
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <canvas
-                  ref={idCanvasRef}
-                  className="mx-auto max-h-64 w-auto max-w-full rounded-lg border border-slate-200 bg-white"
-                />
-
-                <label className="flex items-center gap-2 text-xs font-medium text-zinc-900">
-                  <input
-                    type="checkbox"
-                    checked={dpdpMaskEnabled}
-                    onChange={(e) => setDpdpMaskEnabled(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-zinc-950"
-                  />
-                  <span>Mask Sensitive ID Number on This Device (DPDP)</span>
-                </label>
-
-                {dpdpMaskEnabled && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <div className="flex justify-between text-[11px] font-medium text-slate-600">
-                        <span>Mask Position</span>
-                        <span className="font-mono">{maskPositionPct}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={5}
-                        max={85}
-                        value={maskPositionPct}
-                        onChange={(e) => setMaskPositionPct(Number(e.target.value))}
-                        className="mt-1 w-full accent-zinc-950"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[11px] font-medium text-slate-600">
-                        <span>Mask Thickness</span>
-                        <span className="font-mono">{maskThicknessPct}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={6}
-                        max={28}
-                        value={maskThicknessPct}
-                        onChange={(e) => setMaskThicknessPct(Number(e.target.value))}
-                        className="mt-1 w-full accent-zinc-950"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
+            {loadedIdImage && (
+              <IdRedactionCanvas
+                image={loadedIdImage}
+                actions={maskActions}
+                onActionsChange={setMaskActions}
+              />
             )}
 
             {idError && (
@@ -488,8 +408,8 @@ export function BorrowerPortalPage() {
 
             <button
               type="button"
-              disabled={!hasIdPreview || idUploading}
-              onClick={() => void handleUploadMaskedId()}
+              disabled={!loadedIdImage || idUploading || maskActions.length === 0}
+              onClick={() => void handleUploadMaskedId(false)}
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50"
             >
               <Upload className="h-4 w-4" />
@@ -497,10 +417,20 @@ export function BorrowerPortalPage() {
                 {idUploading
                   ? 'Uploading Masked ID...'
                   : idDone
-                    ? 'Mask & Re-Upload ID Card'
-                    : 'Mask & Upload ID Card'}
+                    ? 'Submit Masked ID (Update)'
+                    : 'Submit Masked ID'}
               </span>
             </button>
+
+            {loadedIdImage && maskActions.length === 0 && !idUploading && (
+              <button
+                type="button"
+                onClick={() => void handleUploadMaskedId(true)}
+                className="w-full text-center text-xs font-medium text-slate-500 underline hover:text-zinc-900"
+              >
+                Skip Masking (Upload Original)
+              </button>
+            )}
           </div>
         </section>
 

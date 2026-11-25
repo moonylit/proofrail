@@ -59,6 +59,11 @@ pub async fn upload_bank_pdf(
         None => return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "Missing 'file' multipart field"})))),
     };
 
+    // Always persist the exact uploaded PDF bytes (overwriting any previous upload for this case)
+    let _ = fs::create_dir_all(&state.upload_dir);
+    let pdf_path = state.upload_dir.join(format!("bank_statement_{}.pdf", case_id));
+    let _ = fs::write(&pdf_path, &bytes);
+
     // Forward to Python worker
     let worker_url = format!("{}/internal/analyze/pdf", state.forensics_url);
     let part = Part::bytes(bytes.to_vec())
@@ -330,6 +335,12 @@ pub async fn upload_id_card(
                         .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                         .unwrap_or_default();
                     let hmap = id_json["ela_heatmap_base64"].as_str().map(String::from);
+                    if let Some(ref b64_uri) = hmap {
+                        let raw_b64 = b64_uri.strip_prefix("data:image/png;base64,").unwrap_or(b64_uri);
+                        if let Ok(ela_bytes) = base64::engine::general_purpose::STANDARD.decode(raw_b64) {
+                            let _ = fs::write(state.upload_dir.join(format!("id_ela_{}.png", case_id)), ela_bytes);
+                        }
+                    }
                     (sha, Some(sw_flags), ela, blocks, pct, verd, Some(r_list), hmap)
                 } else {
                     let mut hasher = Sha256::new();

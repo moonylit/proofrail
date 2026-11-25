@@ -346,10 +346,78 @@ def extract_table_rows_fitz_fallback(doc: fitz.Document) -> List[Dict[str, Any]]
     return extracted_rows
 
 
+def _extract_whiteout_numeric_replacements(doc: fitz.Document) -> List[Dict[str, Any]]:
+    """
+    Detect numeric spans hidden behind whiteout rectangles or overlapped by a later
+    numeric span in PDF drawing order, returning visible replacement values.
+    """
+    replacements: List[Dict[str, Any]] = []
+    for page_idx, page in enumerate(doc):
+        spans: List[Dict[str, Any]] = []
+        order_idx = 0
+        page_dict = page.get_text("dict")
+        for block in page_dict.get("blocks", []):
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines", []):
+                for span in line.get("spans", []):
+                    text = span.get("text", "").strip()
+                    if not text:
+                        continue
+                    amt = _parse_currency(text)
+                    if amt is not None and re.search(r"\d{2,}", text):
+                        rect = fitz.Rect(span.get("bbox", [0, 0, 0, 0]))
+                        spans.append({
+                            "order": order_idx,
+                            "text": text,
+                            "amount": amt,
+                            "rect": rect,
+                        })
+                    order_idx += 1
+
+        white_rects: List[fitz.Rect] = []
+        for dwg in page.get_drawings():
+            fill = dwg.get("fill")
+            if fill is not None and len(fill) >= 3 and all(c >= 0.98 for c in fill[:3]):
+                r = dwg.get("rect")
+                if r and 10 <= r.width <= 260 and 5 <= r.height <= 60:
+                    white_rects.append(fitz.Rect(r))
+
+        for i in range(len(spans)):
+            for j in range(i + 1, len(spans)):
+                r1 = spans[i]["rect"]
+                r2 = spans[j]["rect"]
+                inter = fitz.Rect(r1) & fitz.Rect(r2)
+                if inter.is_empty:
+                    # Also allow slightly shifted overlay sharing the same whiteout patch
+                    shared_patch = any(
+                        not (fitz.Rect(wr) & r1).is_empty and not (fitz.Rect(wr) & r2).is_empty
+                        for wr in white_rects
+                    )
+                    if not shared_patch:
+                        continue
+                else:
+                    iou = inter.get_area() / max(r1.get_area() + r2.get_area() - inter.get_area(), 1e-5)
+                    if iou < 0.25:
+                        continue
+
+                if abs(spans[i]["amount"] - spans[j]["amount"]) > 0.01:
+                    replacements.append({
+                        "page": page_idx + 1,
+                        "rect": fitz.Rect(r1 | r2),
+                        "hidden_text": spans[i]["text"],
+                        "hidden_val": spans[i]["amount"],
+                        "visible_text": spans[j]["text"],
+                        "visible_val": spans[j]["amount"],
+                    })
+    return replacements
+
+
 def audit_running_balance(pdf_bytes: bytes, password: Optional[str] = None) -> Dict[str, Any]:
     """
     Audit running balance math across bank statement rows.
     Supports both ascending (oldest-first) and descending (newest-first) statement order.
+    Uses visible overlaid figures when whiteout cover-ups mask an original cell amount.
     Returns audit summary and row-by-row items matching BalanceAuditRow schema.
     """
     # 1. Try pdfplumber
@@ -357,10 +425,12 @@ def audit_running_balance(pdf_bytes: bytes, password: Optional[str] = None) -> D
 
     # 2. Try fitz tables and line clustering
     doc = None
+    whiteout_replacements: List[Dict[str, Any]] = []
     try:
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         if doc.needs_pass and password:
             doc.authenticate(password)
+        whiteout_replacements = _extract_whiteout_numeric_replacements(doc)
         if not rows:
             rows = extract_table_rows_fitz_tables(doc)
         if not rows:
@@ -370,6 +440,37 @@ def audit_running_balance(pdf_bytes: bytes, password: Optional[str] = None) -> D
     finally:
         if doc:
             doc.close()
+
+    # Apply visible replacement values for any row with a whiteout/stacked number overlay
+    if rows and whiteout_replacements:
+        for row in rows:
+            r_bbox = row.get("bbox")
+            if not r_bbox:
+                continue
+            row_rect = fitz.Rect(r_bbox)
+            for rep in whiteout_replacements:
+                if rep["page"] != row.get("page"):
+                    continue
+                inter = fitz.Rect(row_rect) & rep["rect"]
+                if inter.is_empty:
+                    # Tolerate tiny Y-margin differences on same horizontal row
+                    y_overlap = min(row_rect.y1, rep["rect"].y1) - max(row_rect.y0, rep["rect"].y0)
+                    if y_overlap <= 1.0:
+                        continue
+                hidden_v = rep["hidden_val"]
+                visible_v = rep["visible_val"]
+                if row.get("credit") is not None and abs(row["credit"] - hidden_v) < 0.05:
+                    row["credit"] = visible_v
+                elif row.get("debit") is not None and abs(row["debit"] - hidden_v) < 0.05:
+                    row["debit"] = visible_v
+                elif row.get("balance") is not None and abs(row["balance"] - hidden_v) < 0.05:
+                    row["balance"] = visible_v
+                elif row.get("credit") is None and row.get("debit") is None:
+                    desc_l = (row.get("description") or "").lower()
+                    if any(k in desc_l for k in ["debit", "withdrawal", "dr", "atm", "paid"]):
+                        row["debit"] = visible_v
+                    else:
+                        row["credit"] = visible_v
 
     if not rows:
         return {
@@ -471,11 +572,18 @@ def audit_running_balance(pdf_bytes: bytes, password: Optional[str] = None) -> D
                 if discrepancy > max_discrepancy:
                     max_discrepancy = discrepancy
                 if row.get("bbox"):
+                    op_word = "Credit" if tx_type == "CREDIT" else "Debit"
+                    detail_msg = (
+                        f"Row {idx + 1}: Opening {prev_balance:,.2f} + {op_word} {amount:,.2f} "
+                        f"should equal {expected_balance:,.2f}, but statement shows {stated_balance:,.2f} "
+                        f"(off by {discrepancy:,.2f})."
+                    )
                     flagged_bboxes.append({
                         "page": row["page"],
                         "bbox": row["bbox"],
-                        "type": "MATH BREAK",
-                        "label": f"MATH BREAK (Err: INR {discrepancy:,.2f})",
+                        "type": "MATH ERROR",
+                        "label": f"MATH ERROR (Off by INR {discrepancy:,.2f})",
+                        "detail": detail_msg,
                     })
 
             audit_rows.append({
@@ -550,11 +658,18 @@ def audit_running_balance(pdf_bytes: bytes, password: Optional[str] = None) -> D
                 if discrepancy > max_discrepancy:
                     max_discrepancy = discrepancy
                 if row.get("bbox"):
+                    op_word = "Credit" if tx_type == "CREDIT" else "Debit"
+                    detail_msg = (
+                        f"Row {idx + 1}: Opening {running_bal:,.2f} + {op_word} {amount:,.2f} "
+                        f"should equal {expected_balance:,.2f}, but statement shows {stated_balance:,.2f} "
+                        f"(off by {discrepancy:,.2f})."
+                    )
                     flagged_bboxes.append({
                         "page": row["page"],
                         "bbox": row["bbox"],
-                        "type": "MATH BREAK",
-                        "label": f"MATH BREAK (Err: INR {discrepancy:,.2f})",
+                        "type": "MATH ERROR",
+                        "label": f"MATH ERROR (Off by INR {discrepancy:,.2f})",
+                        "detail": detail_msg,
                     })
 
             temp_audited[idx] = {

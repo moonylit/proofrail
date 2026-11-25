@@ -128,6 +128,7 @@ def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, An
 
         # 2. Check vector drawings for white/near-white fill rectangles overlapping numeric text
         drawings = page.get_drawings()
+        seen_boxes: set = set()
         for dwg in drawings:
             fill = dwg.get("fill")
             if fill is not None and len(fill) >= 3:
@@ -136,16 +137,30 @@ def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, An
                 if is_white:
                     orig_dwg_rect = dwg.get("rect")
                     if orig_dwg_rect and 10 <= orig_dwg_rect.width <= 250 and 5 <= orig_dwg_rect.height <= 60:
+                        overlapping_spans = []
                         for ts in text_spans:
                             intersect = fitz.Rect(orig_dwg_rect) & fitz.Rect(ts["rect"])
                             if not intersect.is_empty and intersect.get_area() > 0.3 * ts["rect"].get_area():
-                                whiteout_bboxes.append({
-                                    "page": page_idx + 1,
-                                    "bbox": [round(float(c), 2) for c in orig_dwg_rect],
-                                    "type": "WHITEOUT LAYER",
-                                    "label": "WHITEOUT LAYER",
-                                })
-                                break
+                                overlapping_spans.append(ts)
+                        if overlapping_spans:
+                            key = (page_idx + 1, round(float(orig_dwg_rect.x0), 1), round(float(orig_dwg_rect.y0), 1))
+                            seen_boxes.add(key)
+                            hidden_txt = overlapping_spans[0]["text"]
+                            visible_txt = overlapping_spans[-1]["text"] if len(overlapping_spans) > 1 else ""
+                            detail_msg = (
+                                f'New text "{visible_txt}" was pasted on top of an opaque white rectangle hiding original content "{hidden_txt}".'
+                                if visible_txt and visible_txt != hidden_txt
+                                else f'Opaque white rectangle covers numeric text "{hidden_txt}" on page {page_idx + 1}.'
+                            )
+                            whiteout_bboxes.append({
+                                "page": page_idx + 1,
+                                "bbox": [round(float(c), 2) for c in orig_dwg_rect],
+                                "type": "WHITEOUT",
+                                "label": f'Whiteout over "{hidden_txt}"' if not visible_txt or visible_txt == hidden_txt else f'Whiteout: "{visible_txt}" over "{hidden_txt}"',
+                                "detail": detail_msg,
+                                "hidden_text": hidden_txt,
+                                "visible_text": visible_txt,
+                            })
 
         # 3. Detect stacked / overlapping duplicate text spans
         for i in range(len(text_spans)):
@@ -157,11 +172,18 @@ def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, An
                     iou = inter.get_area() / max(r1.get_area() + r2.get_area() - inter.get_area(), 1e-5)
                     if iou > 0.6 and text_spans[i]["text"] != text_spans[j]["text"]:
                         union_rect = r1 | r2
+                        key = (page_idx + 1, round(float(union_rect.x0), 1), round(float(union_rect.y0), 1))
+                        if any(abs(key[1] - k[1]) < 6 and abs(key[2] - k[2]) < 6 and k[0] == key[0] for k in seen_boxes):
+                            continue
+                        seen_boxes.add(key)
                         whiteout_bboxes.append({
                             "page": page_idx + 1,
                             "bbox": [round(float(c), 2) for c in union_rect],
-                            "type": "WHITEOUT LAYER",
-                            "label": "WHITEOUT LAYER",
+                            "type": "WHITEOUT",
+                            "label": f'Overlaid text: "{text_spans[j]["text"]}" over "{text_spans[i]["text"]}"',
+                            "detail": f'New text "{text_spans[j]["text"]}" is stacked directly over "{text_spans[i]["text"]}" on page {page_idx + 1}.',
+                            "hidden_text": text_spans[i]["text"],
+                            "visible_text": text_spans[j]["text"],
                         })
 
     detected = len(whiteout_bboxes) > 0
@@ -226,48 +248,101 @@ def find_font_outliers(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], str, L
     return outliers, dominant_font, fonts_detected
 
 
+def _load_badge_font(size: int = 16) -> ImageFont.ImageFont:
+    """Load a crisp bold TrueType font for X-Ray callout badges, with Pillow fallback."""
+    candidates = [
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+
 def render_annotated_page_png(
     doc: fitz.Document,
     target_page_idx: int,
-    flagged_bboxes: List[Dict[str, Any]],
-    dpi: int = 150,
+    annotations: List[Dict[str, Any]],
+    matrix_scale: float = 2.2,
 ) -> str:
     """
-    Render PDF page at specified DPI and draw crisp 2px red bounding boxes with labels.
+    Render PDF page at high resolution (fitz.Matrix(2.2, 2.2)) and composite
+    semi-transparent crimson highlight boxes with numbered callout badges (#1, #2, ...).
     Returns base64 encoded PNG data URI.
     """
     page = doc[target_page_idx]
-    pix = page.get_pixmap(dpi=dpi)
+    pix = page.get_pixmap(matrix=fitz.Matrix(matrix_scale, matrix_scale), alpha=False)
     img_data = pix.tobytes("png")
-    image = Image.open(io.BytesIO(img_data)).convert("RGB")
-    draw = ImageDraw.Draw(image)
+    base_image = Image.open(io.BytesIO(img_data)).convert("RGBA")
+    overlay = Image.new("RGBA", base_image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
 
-    scale = dpi / 72.0
-    red_color = (220, 38, 38)  # #DC2626
-    white_color = (255, 255, 255)
+    img_w, img_h = base_image.size
+    crimson_fill = (220, 38, 38, 42)     # semi-transparent highlight
+    crimson_border = (220, 38, 38, 255)  # #DC2626 solid border
+    white_color = (255, 255, 255, 255)
+    font = _load_badge_font(size=15)
 
-    font = ImageFont.load_default()
+    placed_badges: List[Tuple[int, int, int, int]] = []
 
-    for item in flagged_bboxes:
+    for item in annotations:
         if item.get("page", 1) - 1 != target_page_idx:
             continue
         bbox = item["bbox"]
-        x0 = int(bbox[0] * scale) - 2
-        y0 = int(bbox[1] * scale) - 2
-        x1 = int(bbox[2] * scale) + 2
-        y1 = int(bbox[3] * scale) + 2
+        x0 = max(2, int(bbox[0] * matrix_scale) - 4)
+        y0 = max(2, int(bbox[1] * matrix_scale) - 4)
+        x1 = min(img_w - 3, int(bbox[2] * matrix_scale) + 4)
+        y1 = min(img_h - 3, int(bbox[3] * matrix_scale) + 4)
 
-        # 2px red bounding box
-        draw.rectangle([x0, y0, x1, y1], outline=red_color, width=2)
+        # Semi-transparent fill + crisp 3px crimson border
+        draw.rectangle([x0, y0, x1, y1], fill=crimson_fill, outline=crimson_border, width=3)
 
-        # Label tag above box
-        label = item.get("label", "ANOMALY")
-        label_bbox = draw.textbbox((x0, y0 - 14), label, font=font)
-        draw.rectangle([label_bbox[0] - 2, label_bbox[1] - 1, label_bbox[2] + 2, label_bbox[3] + 1], fill=red_color)
-        draw.text((x0, y0 - 14), label, fill=white_color, font=font)
+        ann_id = item.get("id", 1)
+        short_tag = item.get("short_tag", item.get("type", "ALERT"))
+        badge_text = f"#{ann_id} {short_tag}"
 
+        tb = draw.textbbox((0, 0), badge_text, font=font)
+        text_w = tb[2] - tb[0]
+        text_h = tb[3] - tb[1]
+        pad_x, pad_y = 7, 4
+        badge_w = text_w + pad_x * 2
+        badge_h = text_h + pad_y * 2
+
+        bx0 = min(max(4, x0), max(4, img_w - badge_w - 4))
+        by0 = y0 - badge_h - 4
+        if by0 < 4:
+            by0 = min(img_h - badge_h - 4, y1 + 4)
+
+        # Avoid overlapping previously placed badge pills
+        for _ in range(4):
+            bx1 = bx0 + badge_w
+            by1 = by0 + badge_h
+            collides = any(
+                not (bx1 < px0 or bx0 > px1 or by1 < py0 or by0 > py1)
+                for (px0, py0, px1, py1) in placed_badges
+            )
+            if not collides:
+                break
+            by0 = max(4, by0 - badge_h - 4) if by0 - badge_h - 4 >= 4 else min(img_h - badge_h - 4, by1 + 4)
+
+        bx1 = bx0 + badge_w
+        by1 = by0 + badge_h
+        placed_badges.append((bx0, by0, bx1, by1))
+
+        draw.rounded_rectangle([bx0, by0, bx1, by1], radius=4, fill=crimson_border)
+        draw.text((bx0 + pad_x, by0 + pad_y - 1), badge_text, fill=white_color, font=font)
+
+    composited = Image.alpha_composite(base_image, overlay).convert("RGB")
     buf = io.BytesIO()
-    image.save(buf, format="PNG")
+    composited.save(buf, format="PNG")
     b64_str = base64.b64encode(buf.getvalue()).decode("utf-8")
     return f"data:image/png;base64,{b64_str}"
 
@@ -319,33 +394,64 @@ def analyze_pdf_document(
     # 5. Whiteout & hidden overlap vector layer detection
     whiteout_bboxes, whiteout_detected = detect_whiteouts_and_overlaps(doc)
 
-    # Consolidate all flagged boxes for annotation
-    flagged_bboxes: List[Dict[str, Any]] = []
-    for fo in font_outliers:
-        flagged_bboxes.append({
-            "page": fo["page"],
-            "bbox": fo["bbox"],
-            "type": "FONT OUTLIER",
-            "label": f"FONT OUTLIER ({fo['font_name']})",
+    # Consolidate all flagged boxes into numbered annotations for high-res X-Ray rendering
+    raw_flags: List[Dict[str, Any]] = []
+    for wb in whiteout_bboxes:
+        raw_flags.append({
+            "page": wb.get("page", 1),
+            "bbox": wb["bbox"],
+            "type": "WHITEOUT",
+            "short_tag": "WHITEOUT",
+            "label": wb.get("label", "Whiteout Cover-Up Detected"),
+            "detail": wb.get("detail", "Opaque white rectangle covers underlying numeric text."),
         })
 
-    flagged_bboxes.extend(math_result.get("flagged_bboxes", []))
-    flagged_bboxes.extend(whiteout_bboxes)
+    for fo in font_outliers:
+        raw_flags.append({
+            "page": fo.get("page", 1),
+            "bbox": fo["bbox"],
+            "type": "FONT_TAMPER",
+            "short_tag": "FONT TAMPER",
+            "label": f'Font Outlier: "{fo["text"]}" ({fo["font_name"]})',
+            "detail": f'Numeric amount "{fo["text"]}" rendered in {fo["font_name"]} ({fo["font_size"]}pt) instead of dominant font {dominant_font}.',
+        })
+
+    for mb in math_result.get("flagged_bboxes", []):
+        raw_flags.append({
+            "page": mb.get("page", 1),
+            "bbox": mb["bbox"],
+            "type": "MATH_ERROR",
+            "short_tag": "MATH ERROR",
+            "label": mb.get("label", "Balance Math Mismatch"),
+            "detail": mb.get("detail", "Row running balance does not reconcile."),
+        })
+
+    annotations: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_flags, start=1):
+        annotations.append({
+            "id": idx,
+            "type": item["type"],
+            "short_tag": item["short_tag"],
+            "label": item["label"],
+            "detail": item["detail"],
+            "page": item["page"],
+            "bbox": item["bbox"],
+        })
 
     # Determine which page to render (prefer page with anomalies, else page 0)
     target_page = 0
-    if flagged_bboxes:
-        target_page = flagged_bboxes[0].get("page", 1) - 1
+    if annotations:
+        target_page = annotations[0].get("page", 1) - 1
         if target_page >= len(doc):
             target_page = 0
 
-    annotated_png_data_url = render_annotated_page_png(doc, target_page, flagged_bboxes, dpi=150)
+    annotated_png_data_url = render_annotated_page_png(doc, target_page, annotations, matrix_scale=2.2)
 
     # Cross-document identity & circular cashflow analysis
     account_holder_name = extract_account_holder_from_pdf(effective_bytes)
     cashflow_analysis = analyze_cashflow_graph(math_result.get("balance_rows", []))
 
-    # Calculate risk score (0 - 100)
+    # Calculate risk score (0 - 100) and plain-English reasons
     risk_score = 0.0
     reasons: List[str] = []
 
@@ -362,6 +468,9 @@ def analyze_pdf_document(
         reasons.append(
             f"Balance math audit failed on {math_result['failed_rows']} row(s) (Max discrepancy: INR {math_result['max_discrepancy']:,.2f})"
         )
+        for mb in math_result.get("flagged_bboxes", [])[:3]:
+            if mb.get("detail"):
+                reasons.append(mb["detail"])
 
     if inc_result["incremental_edits_detected"]:
         risk_score += 35.0
@@ -369,7 +478,10 @@ def analyze_pdf_document(
 
     if whiteout_detected:
         risk_score += 45.0
-        reasons.append(f"Whiteout / hidden text layer detected covering numeric values ({len(whiteout_bboxes)} layers)")
+        first_detail = whiteout_bboxes[0].get("detail", "") if whiteout_bboxes else ""
+        reasons.append(
+            f"Whiteout / hidden text layer detected covering numeric values ({len(whiteout_bboxes)} layers). {first_detail}".strip()
+        )
 
     if cashflow_analysis["verdict"] == "CIRCULAR_FRAUD":
         risk_score += 45.0
@@ -408,8 +520,10 @@ def analyze_pdf_document(
         "pdf_producer": meta_result["producer"],
         "font_outliers": font_outliers,
         "math_audit_passed": math_result["math_passed"],
+        "failed_rows": math_result["failed_rows"],
         "balance_rows": math_result["balance_rows"],
         "annotated_pages": [annotated_png_data_url],
+        "annotations": annotations,
         "risk_score": risk_score,
         "verdict": verdict,
         "reasons": reasons,
