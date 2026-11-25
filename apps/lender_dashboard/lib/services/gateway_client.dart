@@ -95,6 +95,7 @@ class GatewayClient {
     String caseId,
     List<int> imageBytes, {
     String filename = 'id_card.png',
+    List<String>? maskedAttributes,
   }) async {
     final url = Uri.parse('$_baseUrl/cases/$caseId/id-card');
     final request = http.MultipartRequest('POST', url);
@@ -105,6 +106,9 @@ class GatewayClient {
         filename: filename,
       ),
     );
+    if (maskedAttributes != null && maskedAttributes.isNotEmpty) {
+      request.fields['masked_attributes'] = jsonEncode(maskedAttributes);
+    }
 
     final streamedRes =
         await _httpClient.send(request).timeout(const Duration(seconds: 30));

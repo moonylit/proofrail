@@ -4,6 +4,10 @@ void openUrl(String url) {
   web.window.location.href = url;
 }
 
+void openNewTab(String url) {
+  web.window.open(url, '_blank');
+}
+
 void downloadUrl(String url, {String? filename}) {
   final anchor = web.document.createElement('a') as web.HTMLAnchorElement;
   anchor.href = url;

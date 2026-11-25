@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import '../config/api_config.dart';
 import '../models/case_models.dart';
 import '../services/gateway_client.dart';
+import '../services/url_opener.dart';
 import '../services/webcam_liveness.dart';
 import '../theme/app_theme.dart';
 
@@ -12,6 +14,7 @@ class LiveLivenessModal extends StatefulWidget {
   final List<String> flashChallenge;
   final GatewayClient gatewayClient;
   final void Function(Case updatedCase)? onCompleted;
+  final bool borrowerSafeMode;
 
   const LiveLivenessModal({
     super.key,
@@ -19,6 +22,7 @@ class LiveLivenessModal extends StatefulWidget {
     required this.flashChallenge,
     required this.gatewayClient,
     this.onCompleted,
+    this.borrowerSafeMode = true,
   });
 
   @override
@@ -426,30 +430,84 @@ class _LiveLivenessModalState extends State<LiveLivenessModal> {
                     : Center(
                         child: Padding(
                           padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Icon(Icons.videocam_off_outlined, size: 40, color: AppColors.textTertiary),
-                              const SizedBox(height: 12),
-                              Text(
-                                _errorMessage ?? 'Camera access required for live optical scan',
-                                textAlign: TextAlign.center,
-                                style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
-                              ),
-                              const SizedBox(height: 16),
-                              OutlinedButton.icon(
-                                onPressed: _pickLocalFrames,
-                                icon: const Icon(Icons.upload_file, size: 14),
-                                label: Text(
-                                  'Upload 4 Local Frames as Fallback',
-                                  style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.videocam_off_outlined, size: 40, color: Colors.white70),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _errorMessage ?? 'Camera access required for live 3-second flash check.',
+                                  textAlign: TextAlign.center,
+                                  style: AppTypography.sans(fontSize: 13, color: Colors.white),
                                 ),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.textPrimary,
-                                  side: const BorderSide(color: AppColors.border),
+                                const SizedBox(height: 18),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 10,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    ElevatedButton.icon(
+                                      onPressed: () {
+                                        final gwUrl = ApiConfig.instance.gatewayBaseUrl;
+                                        final deepLink =
+                                            'proofrail://verify?gateway=${Uri.encodeComponent(gwUrl)}&case_id=${Uri.encodeComponent(widget.caseId)}';
+                                        openUrl(deepLink);
+                                      },
+                                      icon: const Icon(Icons.android, size: 15, color: Colors.white),
+                                      label: Text(
+                                        'Open in ProofRail Android App',
+                                        style: AppTypography.mono(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppColors.emerald,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: () {
+                                        final gwUrl = ApiConfig.instance.gatewayBaseUrl;
+                                        downloadUrl('$gwUrl/download/borrower.apk',
+                                            filename: 'proofrail-borrower.apk');
+                                      },
+                                      icon: const Icon(Icons.download, size: 15, color: Colors.white),
+                                      label: Text(
+                                        'Download Android App (.apk)',
+                                        style: AppTypography.mono(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        side: const BorderSide(color: Colors.white54),
+                                      ),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: _pickLocalFrames,
+                                      icon: const Icon(Icons.upload_file, size: 15, color: Colors.white),
+                                      label: Text(
+                                        'Upload 4 Selfie Frames Instead',
+                                        style: AppTypography.mono(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        side: const BorderSide(color: Colors.white54),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -510,12 +568,12 @@ class _LiveLivenessModalState extends State<LiveLivenessModal> {
                     const SizedBox(
                       width: 32,
                       height: 32,
-                      child: CircularProgressIndicator(strokeWidth: 3, color: AppColors.textPrimary),
+                      child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white),
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      'PROCESSING OPTICAL REFLECTION DATA',
-                      style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700),
+                      'SUBMITTING LIVENESS CHECK...',
+                      style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white),
                     ),
                   ],
                 ),
@@ -530,8 +588,43 @@ class _LiveLivenessModalState extends State<LiveLivenessModal> {
     if (rep == null) {
       return Center(
         child: Text(
-          'No biometric result returned.',
+          'No liveness result returned.',
           style: AppTypography.mono(fontSize: 12, color: AppColors.textSecondary),
+        ),
+      );
+    }
+
+    if (widget.borrowerSafeMode) {
+      return Center(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 460),
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: AppColors.emeraldLight,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: AppColors.emerald.withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.check_circle_outline, size: 42, color: AppColors.emerald),
+              const SizedBox(height: 12),
+              Text(
+                'Liveness Check Submitted',
+                style: AppTypography.mono(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.emerald,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Your 3-second flash check has been captured and submitted for review. Click Done below to return.',
+                textAlign: TextAlign.center,
+                style: AppTypography.sans(fontSize: 13, color: AppColors.textSecondary),
+              ),
+            ],
+          ),
         ),
       );
     }

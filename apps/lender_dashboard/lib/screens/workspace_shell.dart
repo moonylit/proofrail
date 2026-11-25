@@ -3,9 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config/api_config.dart';
 import '../services/gateway_client.dart';
 import '../theme/app_theme.dart';
-import 'analytics_screen.dart';
 import 'dashboard_screen.dart';
-import 'governance_screen.dart';
 import 'settings_screen.dart';
 import 'trust_verifier_screen.dart';
 
@@ -142,7 +140,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     const Divider(height: 1, color: AppColors.border),
                     const SizedBox(height: 12),
 
-                    // Navigation Items
+                    // Navigation Items (3 focused views)
                     _buildNavItem(
                       index: 0,
                       label: 'Cases',
@@ -152,27 +150,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     ),
                     _buildNavItem(
                       index: 1,
-                      label: 'Analytics',
-                      icon: Icons.analytics_outlined,
-                      selectedIcon: Icons.analytics,
-                      isCompact: isCompact,
-                    ),
-                    _buildNavItem(
-                      index: 2,
-                      label: 'Verify Proof',
+                      label: 'Verify Certificate',
                       icon: Icons.verified_user_outlined,
                       selectedIcon: Icons.verified_user,
                       isCompact: isCompact,
                     ),
                     _buildNavItem(
-                      index: 3,
-                      label: 'Risk Rules',
-                      icon: Icons.gavel_outlined,
-                      selectedIcon: Icons.gavel,
-                      isCompact: isCompact,
-                    ),
-                    _buildNavItem(
-                      index: 4,
+                      index: 2,
                       label: 'Settings',
                       icon: Icons.tune_outlined,
                       selectedIcon: Icons.tune,
@@ -281,9 +265,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                   index: _selectedNavIndex,
                   children: [
                     DashboardScreen(gatewayClient: _client),
-                    AnalyticsScreen(gatewayClient: _client),
                     TrustVerifierScreen(gatewayClient: _client),
-                    GovernanceScreen(gatewayClient: _client),
                     SettingsScreen(gatewayClient: _client),
                   ],
                 ),

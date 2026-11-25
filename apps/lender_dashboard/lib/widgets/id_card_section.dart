@@ -53,6 +53,41 @@ class _IdCardSectionState extends State<IdCardSection> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (isDone) ...[
+                      Builder(builder: (_) {
+                        final v = (report.verdict ?? 'AUTHENTIC').toUpperCase();
+                        final label = v == 'TAMPERED'
+                            ? 'Tampered'
+                            : (v == 'SUSPICIOUS' ? 'Suspicious' : 'Authentic');
+                        final isBad = v == 'TAMPERED' || v == 'SUSPICIOUS';
+                        return Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: isBad
+                                ? AppColors.crimsonLight
+                                : AppColors.emeraldLight,
+                            borderRadius: BorderRadius.circular(3),
+                            border: Border.all(
+                              color: isBad
+                                  ? AppColors.crimson.withValues(alpha: 0.3)
+                                  : AppColors.emerald.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: Text(
+                            label,
+                            style: AppTypography.mono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: isBad
+                                  ? AppColors.crimson
+                                  : AppColors.emerald,
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 6, vertical: 2),
@@ -133,9 +168,9 @@ class _IdCardSectionState extends State<IdCardSection> {
                       // View toggle bar
                       Row(
                         children: [
-                          _buildToggleButton(0, 'Redacted ID'),
+                          _buildToggleButton(0, 'Original (Masked ID)'),
                           const SizedBox(width: 8),
-                          _buildToggleButton(1, 'ELA Heatmap'),
+                          _buildToggleButton(1, 'Forgery Heatmap (ELA)'),
                         ],
                       ),
                       const SizedBox(height: 14),

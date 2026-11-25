@@ -19,6 +19,13 @@ class WebcamController {
 
   Future<bool> initialize() async {
     try {
+      if (!web.window.isSecureContext) {
+        _isInitialized = false;
+        _errorMessage =
+            'Camera access is blocked on non-HTTPS Wi-Fi URLs. Use the Android app or upload 4 selfie frames below.';
+        return false;
+      }
+
       final constraints = web.MediaStreamConstraints(
         video: true.toJS,
         audio: false.toJS,

@@ -5,8 +5,9 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lender_dashboard/models/case_models.dart';
 import 'package:lender_dashboard/models/governance_models.dart';
+import 'package:lender_dashboard/screens/borrower_portal_screen.dart';
+import 'package:lender_dashboard/screens/case_detail_screen.dart';
 import 'package:lender_dashboard/screens/dashboard_screen.dart';
-import 'package:lender_dashboard/screens/mobile_borrower_screen.dart';
 import 'package:lender_dashboard/screens/workspace_shell.dart';
 import 'package:lender_dashboard/services/gateway_client.dart';
 
@@ -562,7 +563,7 @@ void main() {
   });
 
   group('WorkspaceShell Navigation Rail Rendering', () {
-    testWidgets('renders ProofRail sidebar and switches between 5 views',
+    testWidgets('renders focused 3-item Lender sidebar and switches cleanly',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -595,68 +596,6 @@ void main() {
             200,
           );
         }
-        if (request.url.path == '/api/v1/audit/verify-chain') {
-          return http.Response(
-            jsonEncode({
-              'valid': true,
-              'total_entries': 5,
-              'head_hash': 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
-              'broken_at_seq': null,
-            }),
-            200,
-          );
-        }
-        if (request.url.path == '/.well-known/jwks.json') {
-          return http.Response(
-            jsonEncode({
-              'keys': [
-                {
-                  'kty': 'OKP',
-                  'crv': 'Ed25519',
-                  'x': 'abc',
-                  'kid': 'proofrail-ed25519-v1',
-                  'use': 'sig',
-                  'alg': 'EdDSA',
-                }
-              ]
-            }),
-            200,
-          );
-        }
-        if (request.url.path == '/api/v1/trust/revocations') {
-          return http.Response(jsonEncode({'revocations': [], 'total': 0}), 200);
-        }
-        if (request.url.path == '/api/v1/policies') {
-          return http.Response(
-            jsonEncode({
-              'active_policy_id': 'balanced_standard',
-              'policies': [
-                {
-                  'policy_id': 'balanced_standard',
-                  'name': 'Balanced Standard',
-                  'description': 'Balanced policy',
-                  'is_active': true,
-                  'rules': {
-                    'flag_threshold': 25.0,
-                    'block_threshold': 70.0,
-                    'weight_math_failure': 40.0,
-                    'weight_id_ela_tamper': 50.0,
-                    'weight_liveness_spoof': 50.0,
-                    'weight_circular_fraud': 45.0,
-                  },
-                }
-              ],
-              'total': 1,
-            }),
-            200,
-          );
-        }
-        if (request.url.path == '/api/v1/webhooks') {
-          return http.Response(jsonEncode({'webhooks': [], 'total': 0}), 200);
-        }
-        if (request.url.path == '/api/v1/webhooks/deliveries') {
-          return http.Response(jsonEncode({'deliveries': [], 'total': 0}), 200);
-        }
         return http.Response('Not Found', 404);
       });
 
@@ -674,37 +613,22 @@ void main() {
       expect(find.text('PROOFRAIL'), findsOneWidget);
       expect(find.text('UNDERWRITING CONSOLE'), findsOneWidget);
 
-      // Verify 5 Navigation Items
+      // Verify ONLY 3 Navigation Items
       expect(find.text('Cases'), findsOneWidget);
-      expect(find.text('Analytics'), findsOneWidget);
-      expect(find.text('Verify Proof'), findsOneWidget);
-      expect(find.text('Risk Rules'), findsOneWidget);
+      expect(find.text('Verify Certificate'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Analytics'), findsNothing);
+      expect(find.text('Governance'), findsNothing);
+      expect(find.text('Risk Rules'), findsNothing);
 
       // Verify initial view is Cases (Underwriting Queue)
       expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
 
-      // Switch to Analytics view
-      await tester.tap(find.text('Analytics'));
+      // Switch to Verify Certificate view
+      await tester.tap(find.text('Verify Certificate'));
       await tester.pumpAndSettle();
-      expect(find.text('PORTFOLIO FRAUD INTELLIGENCE'), findsOneWidget);
-
-      // Switch to Verify Proof view
-      await tester.tap(find.text('Verify Proof'));
-      await tester.pumpAndSettle();
-      expect(find.text('Certificate & Tamper Verifier'), findsOneWidget);
-      expect(find.text('Verify Certificate'), findsOneWidget);
-      expect(find.text('Tamper-Proof Audit Trail'), findsOneWidget);
-      expect(find.text('abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'), findsOneWidget);
-
-      // Switch to Risk Rules view
-      await tester.tap(find.text('Risk Rules'));
-      await tester.pumpAndSettle();
-      expect(find.text('Risk Rules & Integrations'), findsOneWidget);
-      expect(find.text('Risk Profiles'), findsOneWidget);
-      expect(find.text('Bank Webhooks'), findsOneWidget);
-      expect(find.text('Score >= 25'), findsOneWidget);
-      expect(find.text('Score >= 70'), findsOneWidget);
+      expect(find.text('Load Latest Case Certificate'), findsOneWidget);
+      expect(find.text('Tamper 1 Char & Re-Verify'), findsOneWidget);
 
       // Switch to Settings view
       await tester.tap(find.text('Settings'));
@@ -716,9 +640,67 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('UNDERWRITING QUEUE'), findsOneWidget);
     });
+
+    testWidgets('CaseDetailScreen removes borrower upload controls and exposes Borrower QR + Open Borrower Portal',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final mockCase = Case(
+        id: 'case-lender-1',
+        borrowerId: 'BOR-300',
+        borrowerName: 'Meera Nair',
+        requestedAmount: 180000.0,
+        createdAt: '2026-11-25T10:00:00Z',
+        status: CaseStatus.pending,
+        qrPayload: QrPayload(
+          gatewayUrl: 'http://127.0.0.1:4000',
+          caseId: 'case-lender-1',
+          flashChallenge: ['#00FF00', '#0066FF', '#FF00AA'],
+          expiresAt: '2026-11-26T10:00:00Z',
+        ),
+      );
+
+      final client = MockClient((req) async {
+        if (req.url.path.contains('/cases/case-lender-1')) {
+          return http.Response(jsonEncode(mockCase.toJson()), 200);
+        }
+        return http.Response('{}', 404);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CaseDetailScreen(
+            caseId: 'case-lender-1',
+            initialCase: mockCase,
+            gatewayClient: GatewayClient(httpClient: client),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('Borrower QR'), findsOneWidget);
+      expect(find.text('Open Borrower Portal'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
+      expect(find.text('Bank Statement & Math'), findsOneWidget);
+      expect(find.text('ID Card & Privacy'), findsOneWidget);
+      expect(find.text('Face Liveness'), findsOneWidget);
+      expect(find.text('Trust Certificate'), findsOneWidget);
+
+      // Verify lender cannot upload documents or run webcam on CaseDetailScreen
+      expect(find.text('Upload Bank PDF'), findsNothing);
+      expect(find.text('Upload ID Card'), findsNothing);
+      expect(find.text('Live Webcam Liveness'), findsNothing);
+      expect(find.text('Upload PDF'), findsNothing);
+      expect(find.text('Upload ID'), findsNothing);
+      expect(find.text('Start Webcam'), findsNothing);
+    });
   });
 
-  group('Mobile Borrower Portal & QR URL Tests', () {
+  group('Dedicated Borrower Portal & QR URL Tests', () {
     test('parses qr_url and lan_url in QrPayload and Case', () {
       final json = {
         'gateway_url': 'http://10.176.203.34:4000',
@@ -749,23 +731,57 @@ void main() {
       expect(c.lanUrl, 'http://10.176.203.34:4000');
     });
 
-    testWidgets('renders MobileBorrowerScreen with 3 steps and status', (tester) async {
-      final mockCase = Case(
-        id: 'test-case-mobile-1',
-        borrowerId: 'BOR-200',
-        borrowerName: 'Priya Verma',
-        requestedAmount: 120000.0,
-        createdAt: '2026-11-25T01:00:00Z',
-        status: CaseStatus.pending,
-        qrPayload: QrPayload(
-          gatewayUrl: 'http://127.0.0.1:4000',
-          caseId: 'test-case-mobile-1',
-          flashChallenge: ['#00FF00', '#0066FF', '#FF00AA'],
-          expiresAt: '2026-11-25T12:00:00Z',
-          qrUrl: 'http://127.0.0.1:4000/#/verify/test-case-mobile-1',
-          lanUrl: 'http://127.0.0.1:4000',
+    testWidgets('renders Case ID entry screen when opened without caseId (/#/borrower)',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BorrowerPortalScreen(
+            gatewayClient: GatewayClient(
+              httpClient: MockClient((_) async => http.Response('{}', 200)),
+            ),
+          ),
         ),
       );
+      await tester.pumpAndSettle();
+
+      expect(find.text('PROOFRAIL'), findsOneWidget);
+      expect(find.text('Secure Borrower Verification'), findsOneWidget);
+      expect(find.text('Enter Verification Case ID'), findsOneWidget);
+      expect(find.text('Start Verification'), findsOneWidget);
+    });
+
+    testWidgets('renders BorrowerPortalScreen with 3 steps and ZERO fraud scores or lender controls',
+        (tester) async {
+      final fraudCaseJson = {
+        'id': 'test-case-borrower-1',
+        'borrower_id': 'BOR-200',
+        'borrower_name': 'Priya Verma',
+        'requested_amount': 120000.0,
+        'created_at': '2026-11-25T01:00:00Z',
+        'status': 'VERDICT_READY',
+        'verdict': 'BLOCK',
+        'composite_score': 88.5,
+        'qr_payload': {
+          'gateway_url': 'http://127.0.0.1:4000',
+          'case_id': 'test-case-borrower-1',
+          'flash_challenge': ['#00FF00', '#0066FF', '#FF00AA'],
+          'expires_at': '2026-11-25T12:00:00Z',
+        },
+        'pdf_report': {
+          'case_id': 'test-case-borrower-1',
+          'file_name': 'bank_statement.pdf',
+          'sha256': 'abcd',
+          'tampering_detected': true,
+          'producer_check_passed': false,
+          'pdf_producer': 'iLovePDF',
+          'font_outliers': [],
+          'math_audit_passed': false,
+          'balance_rows': [],
+          'annotated_pages': [],
+          'risk_score': 88.5,
+          'reasons': ['Font outlier detected'],
+        },
+      };
 
       final client = MockClient((req) async {
         if (req.url.path.contains('/health')) {
@@ -777,8 +793,8 @@ void main() {
             200,
           );
         }
-        if (req.url.path.contains('/cases/test-case-mobile-1')) {
-          return http.Response(jsonEncode(mockCase.toJson()), 200);
+        if (req.url.path.contains('/cases/test-case-borrower-1')) {
+          return http.Response(jsonEncode(fraudCaseJson), 200);
         }
         return http.Response('{"error":"not found"}', 404);
       });
@@ -787,8 +803,8 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          home: MobileBorrowerScreen(
-            caseId: 'test-case-mobile-1',
+          home: BorrowerPortalScreen(
+            caseId: 'test-case-borrower-1',
             gatewayClient: gatewayClient,
           ),
         ),
@@ -797,20 +813,36 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('PROOFRAIL'), findsOneWidget);
-      expect(find.text('BORROWER PORTAL'), findsOneWidget);
-      expect(find.text('Verification for Priya Verma'), findsOneWidget);
-      expect(find.textContaining('test-case-mobile-1'), findsOneWidget);
+      expect(find.text('Secure Borrower Verification'), findsOneWidget);
+      expect(find.text('Application for Priya Verma'), findsOneWidget);
+      expect(find.textContaining('test-case-borrower-1'), findsOneWidget);
 
+      // Step 1 completed without leaking fraud flags
       expect(find.text('Bank Statement (PDF)'), findsOneWidget);
-      expect(find.text('Choose Bank Statement PDF'), findsOneWidget);
+      expect(find.text('Bank Statement Uploaded'), findsOneWidget);
 
-      expect(find.text('Government ID Document'), findsOneWidget);
-      expect(find.text('Take Photo or Upload ID Image'), findsOneWidget);
+      // Step 2
+      expect(find.text('Identity Document (Privacy-Protected)'), findsOneWidget);
+      expect(find.text('Upload / Capture ID Photo'), findsOneWidget);
 
-      expect(find.text('Live Selfie Verification'), findsOneWidget);
-      expect(find.text('Start Web Camera Liveness'), findsOneWidget);
-      expect(find.text('Open in App'), findsOneWidget);
-      expect(find.text('Download .apk'), findsOneWidget);
+      // Step 3
+      expect(find.text('3-Second Face Liveness Check'), findsOneWidget);
+      expect(find.text('Start 3-Second Flash Check'), findsOneWidget);
+      expect(find.text('Open in ProofRail Android App'), findsOneWidget);
+      expect(find.text('Download Android App (.apk)'), findsOneWidget);
+      expect(find.text('Upload 4 Selfie Frames Instead'), findsOneWidget);
+
+      // Step 4 prompt
+      expect(find.text('Complete all 3 steps above to submit your application.'),
+          findsOneWidget);
+
+      // Verify ZERO lender leaks or fraud indicators appear
+      expect(find.textContaining('88.5'), findsNothing);
+      expect(find.textContaining('iLovePDF'), findsNothing);
+      expect(find.textContaining('Font outlier'), findsNothing);
+      expect(find.text('Fraud Detected'), findsNothing);
+      expect(find.text('Approve'), findsNothing);
+      expect(find.text('Reject'), findsNothing);
     });
   });
 }

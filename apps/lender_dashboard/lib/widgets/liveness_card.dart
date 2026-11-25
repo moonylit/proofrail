@@ -70,7 +70,7 @@ class LivenessCard extends StatelessWidget {
                           ),
                         ),
                         child: Text(
-                          isHuman ? 'LIVE_HUMAN' : 'SPOOF_SUSPECTED',
+                          isHuman ? 'LIVE HUMAN' : 'SPOOF DETECTED',
                           style: AppTypography.mono(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
