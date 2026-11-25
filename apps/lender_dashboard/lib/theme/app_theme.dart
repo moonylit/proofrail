@@ -24,7 +24,7 @@ class AppTypography {
   static TextStyle mono({
     double fontSize = 13,
     FontWeight fontWeight = FontWeight.w400,
-    Color color = AppColors.textPrimary,
+    Color? color,
     double? letterSpacing,
   }) {
     return GoogleFonts.jetBrainsMono(
@@ -39,7 +39,7 @@ class AppTypography {
   static TextStyle sans({
     double fontSize = 14,
     FontWeight fontWeight = FontWeight.w400,
-    Color color = AppColors.textPrimary,
+    Color? color,
   }) {
     return TextStyle(
       fontFamily: 'Inter',
@@ -47,6 +47,19 @@ class AppTypography {
       fontWeight: fontWeight,
       color: color,
       letterSpacing: -0.2,
+    );
+  }
+
+  static TextStyle buttonText({
+    double fontSize = 12,
+    FontWeight fontWeight = FontWeight.w600,
+    Color color = Colors.white,
+  }) {
+    return GoogleFonts.jetBrainsMono(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      fontFeatures: const [FontFeature.tabularFigures()],
     );
   }
 }

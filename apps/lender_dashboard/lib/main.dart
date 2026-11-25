@@ -44,7 +44,9 @@ class ProofRailLenderApp extends StatelessWidget {
         scaffoldBackgroundColor: AppColors.canvas,
         colorScheme: const ColorScheme.light(
           primary: AppColors.textPrimary,
+          onPrimary: Colors.white,
           surface: AppColors.card,
+          onSurface: AppColors.textPrimary,
         ),
         textTheme: GoogleFonts.jetBrainsMonoTextTheme(
           ThemeData.light().textTheme,
@@ -56,6 +58,36 @@ class ProofRailLenderApp extends StatelessWidget {
           color: AppColors.border,
           thickness: 1,
           space: 1,
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.textPrimary,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            textStyle: GoogleFonts.jetBrainsMono(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: AppColors.textPrimary,
+            foregroundColor: Colors.white,
+            textStyle: GoogleFonts.jetBrainsMono(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        snackBarTheme: SnackBarThemeData(
+          backgroundColor: AppColors.textPrimary,
+          contentTextStyle: GoogleFonts.jetBrainsMono(
+            fontSize: 12,
+            color: Colors.white,
+          ),
         ),
       ),
       onGenerateRoute: (settings) {

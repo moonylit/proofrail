@@ -184,7 +184,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   : const Icon(Icons.speed, size: 16),
                               label: Text(
                                 'Save & Test Connection',
-                                style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
+                                style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
                               ),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.textPrimary,

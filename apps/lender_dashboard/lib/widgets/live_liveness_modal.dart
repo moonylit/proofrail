@@ -722,7 +722,7 @@ class _LiveLivenessModalState extends State<LiveLivenessModal> {
           foregroundColor: Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
         ),
-        child: Text('Done', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+        child: Text('Done', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
       );
     }
 
@@ -744,10 +744,10 @@ class _LiveLivenessModalState extends State<LiveLivenessModal> {
         ElevatedButton.icon(
           onPressed: _phase == _ModalPhase.ready ? _startChallenge : null,
           icon: const Icon(Icons.camera_alt, size: 14),
-          label: Text('Start Live Liveness Scan', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+          label: Text('Start Live Liveness Scan', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.emerald,
-            foregroundColor: Colors.black,
+            foregroundColor: Colors.white,
             disabledBackgroundColor: AppColors.border,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
           ),

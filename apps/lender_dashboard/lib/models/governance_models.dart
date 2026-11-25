@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'case_models.dart';
 
 class AuditLedgerEntry {
@@ -5,6 +6,7 @@ class AuditLedgerEntry {
   final String timestamp;
   final String eventType;
   final String caseId;
+  final String actor;
   final String payloadHash;
   final String prevHash;
   final String entryHash;
@@ -15,6 +17,7 @@ class AuditLedgerEntry {
     required this.timestamp,
     required this.eventType,
     required this.caseId,
+    this.actor = 'system',
     required this.payloadHash,
     required this.prevHash,
     required this.entryHash,
@@ -22,23 +25,35 @@ class AuditLedgerEntry {
   });
 
   factory AuditLedgerEntry.fromJson(Map<String, dynamic> json) {
+    final rawMeta = json['metadata'] ?? json['payload'];
+    Map<String, dynamic> metaMap = {};
+    if (rawMeta is Map<String, dynamic>) {
+      metaMap = rawMeta;
+    } else if (rawMeta is Map) {
+      metaMap = Map<String, dynamic>.from(rawMeta);
+    }
+
     return AuditLedgerEntry(
-      sequence: (json['sequence'] as num?)?.toInt() ?? 0,
-      timestamp: json['timestamp'] as String? ?? '',
+      sequence: ((json['seq_id'] ?? json['sequence']) as num?)?.toInt() ?? 0,
+      timestamp: (json['created_at'] ?? json['timestamp'] ?? '') as String,
       eventType: json['event_type'] as String? ?? '',
       caseId: json['case_id'] as String? ?? '',
+      actor: json['actor'] as String? ?? 'system',
       payloadHash: json['payload_hash'] as String? ?? '',
       prevHash: json['prev_hash'] as String? ?? '',
       entryHash: json['entry_hash'] as String? ?? '',
-      metadata: (json['metadata'] as Map<String, dynamic>?) ?? {},
+      metadata: metaMap,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'sequence': sequence,
+        'seq_id': sequence,
         'timestamp': timestamp,
+        'created_at': timestamp,
         'event_type': eventType,
         'case_id': caseId,
+        'actor': actor,
         'payload_hash': payloadHash,
         'prev_hash': prevHash,
         'entry_hash': entryHash,
@@ -49,33 +64,51 @@ class AuditLedgerEntry {
 class ChainVerificationResult {
   final bool valid;
   final int totalEntries;
-  final String latestHash;
+  final String headHash;
   final String genesisHash;
+  final int? brokenAtSeq;
+  final String? reason;
   final String verifiedAt;
+
+  String get latestHash => headHash;
 
   ChainVerificationResult({
     required this.valid,
     required this.totalEntries,
-    required this.latestHash,
-    required this.genesisHash,
+    String? headHash,
+    String? latestHash,
+    this.genesisHash = 'GENESIS',
+    this.brokenAtSeq,
+    this.reason,
     required this.verifiedAt,
-  });
+  }) : headHash = headHash ?? latestHash ?? '';
 
   factory ChainVerificationResult.fromJson(Map<String, dynamic> json) {
+    final head = (json['head_hash'] ?? json['latest_hash'] ?? '') as String;
+    final genesisRaw = json['genesis_hash'] as String?;
+    final verifiedRaw = (json['checked_at'] ?? json['verified_at']) as String?;
+
     return ChainVerificationResult(
       valid: json['valid'] as bool? ?? false,
       totalEntries: (json['total_entries'] as num?)?.toInt() ?? 0,
-      latestHash: json['latest_hash'] as String? ?? '',
-      genesisHash: json['genesis_hash'] as String? ?? '',
-      verifiedAt: json['verified_at'] as String? ?? '',
+      headHash: head,
+      genesisHash: (genesisRaw != null && genesisRaw.isNotEmpty) ? genesisRaw : 'GENESIS',
+      brokenAtSeq: (json['broken_at_seq'] as num?)?.toInt(),
+      reason: json['reason'] as String?,
+      verifiedAt: (verifiedRaw != null && verifiedRaw.isNotEmpty)
+          ? verifiedRaw
+          : DateTime.now().toUtc().toIso8601String(),
     );
   }
 
   Map<String, dynamic> toJson() => {
         'valid': valid,
         'total_entries': totalEntries,
-        'latest_hash': latestHash,
+        'head_hash': headHash,
+        'latest_hash': headHash,
         'genesis_hash': genesisHash,
+        if (brokenAtSeq != null) 'broken_at_seq': brokenAtSeq,
+        if (reason != null) 'reason': reason,
         'verified_at': verifiedAt,
       };
 }
@@ -182,92 +215,112 @@ class RevokeTokenResponse {
 }
 
 class PolicyRules {
-  final double mathViolationPenalty;
-  final double fontOutlierPenaltyPerUnit;
-  final int fontOutlierThreshold;
-  final double whiteoutPenalty;
-  final double incrementalEditPenalty;
-  final double repeatSubmissionPenalty;
-  final double circularCashflowPenalty;
-  final double identityMismatchPenalty;
-  final double identityPartialPenalty;
-  final double elaAnomalyPenalty;
-  final double livenessFailedPenalty;
-  final double moirePenalty;
-  final double staticFacePenalty;
-  final double dpdpNoncompliantPenalty;
-  final double minPassScore;
-  final double reviewThreshold;
+  final double flagThreshold;
+  final double blockThreshold;
+  final double weightMathFailure;
+  final double weightFontOutlier;
+  final double weightMetadataTamper;
+  final double weightWhiteoutOrIncremental;
+  final double weightIdElaTamper;
+  final double weightIdElaSuspicious;
+  final double weightLivenessSpoof;
+  final double weightDuplicateHash;
+  final double weightCircularFraud;
+  final double weightCircularSuspicious;
+  final double weightIdentityMismatch;
+  final double weightIdentityPartialMismatch;
+  final bool hardBlockOnMathFailure;
+  final bool hardBlockOnSpoof;
+  final bool hardBlockOnIdentityMismatch;
+
+  // Backward-compatible getters for existing tests & widgets
+  double get minPassScore => blockThreshold;
+  double get reviewThreshold => flagThreshold;
+  double get mathViolationPenalty => weightMathFailure;
+  double get whiteoutPenalty => weightWhiteoutOrIncremental;
+  double get incrementalEditPenalty => weightWhiteoutOrIncremental;
+  double get repeatSubmissionPenalty => weightDuplicateHash;
+  double get circularCashflowPenalty => weightCircularFraud;
+  double get identityMismatchPenalty => weightIdentityMismatch;
+  double get identityPartialPenalty => weightIdentityPartialMismatch;
+  double get elaAnomalyPenalty => weightIdElaTamper;
+  double get livenessFailedPenalty => weightLivenessSpoof;
+  double get moirePenalty => weightLivenessSpoof;
 
   PolicyRules({
-    required this.mathViolationPenalty,
-    required this.fontOutlierPenaltyPerUnit,
-    required this.fontOutlierThreshold,
-    required this.whiteoutPenalty,
-    required this.incrementalEditPenalty,
-    required this.repeatSubmissionPenalty,
-    required this.circularCashflowPenalty,
-    required this.identityMismatchPenalty,
-    required this.identityPartialPenalty,
-    required this.elaAnomalyPenalty,
-    required this.livenessFailedPenalty,
-    required this.moirePenalty,
-    required this.staticFacePenalty,
-    required this.dpdpNoncompliantPenalty,
-    required this.minPassScore,
-    required this.reviewThreshold,
+    required this.flagThreshold,
+    required this.blockThreshold,
+    required this.weightMathFailure,
+    required this.weightFontOutlier,
+    required this.weightMetadataTamper,
+    required this.weightWhiteoutOrIncremental,
+    required this.weightIdElaTamper,
+    required this.weightIdElaSuspicious,
+    required this.weightLivenessSpoof,
+    required this.weightDuplicateHash,
+    required this.weightCircularFraud,
+    required this.weightCircularSuspicious,
+    required this.weightIdentityMismatch,
+    required this.weightIdentityPartialMismatch,
+    this.hardBlockOnMathFailure = true,
+    this.hardBlockOnSpoof = true,
+    this.hardBlockOnIdentityMismatch = true,
   });
 
   factory PolicyRules.fromJson(Map<String, dynamic> json) {
+    double numOr(List<String> keys, double fallback) {
+      for (final k in keys) {
+        final v = json[k];
+        if (v is num) return v.toDouble();
+      }
+      return fallback;
+    }
+
     return PolicyRules(
-      mathViolationPenalty:
-          (json['math_violation_penalty'] as num?)?.toDouble() ?? 35.0,
-      fontOutlierPenaltyPerUnit:
-          (json['font_outlier_penalty_per_unit'] as num?)?.toDouble() ?? 5.0,
-      fontOutlierThreshold:
-          (json['font_outlier_threshold'] as num?)?.toInt() ?? 3,
-      whiteoutPenalty: (json['whiteout_penalty'] as num?)?.toDouble() ?? 30.0,
-      incrementalEditPenalty:
-          (json['incremental_edit_penalty'] as num?)?.toDouble() ?? 25.0,
-      repeatSubmissionPenalty:
-          (json['repeat_submission_penalty'] as num?)?.toDouble() ?? 40.0,
-      circularCashflowPenalty:
-          (json['circular_cashflow_penalty'] as num?)?.toDouble() ?? 30.0,
-      identityMismatchPenalty:
-          (json['identity_mismatch_penalty'] as num?)?.toDouble() ?? 35.0,
-      identityPartialPenalty:
-          (json['identity_partial_penalty'] as num?)?.toDouble() ?? 15.0,
-      elaAnomalyPenalty:
-          (json['ela_anomaly_penalty'] as num?)?.toDouble() ?? 25.0,
-      livenessFailedPenalty:
-          (json['liveness_failed_penalty'] as num?)?.toDouble() ?? 40.0,
-      moirePenalty: (json['moire_penalty'] as num?)?.toDouble() ?? 20.0,
-      staticFacePenalty:
-          (json['static_face_penalty'] as num?)?.toDouble() ?? 25.0,
-      dpdpNoncompliantPenalty:
-          (json['dpdp_noncompliant_penalty'] as num?)?.toDouble() ?? 20.0,
-      minPassScore: (json['min_pass_score'] as num?)?.toDouble() ?? 70.0,
-      reviewThreshold: (json['review_threshold'] as num?)?.toDouble() ?? 50.0,
+      flagThreshold: numOr(['flag_threshold', 'review_threshold'], 25.0),
+      blockThreshold: numOr(['block_threshold', 'min_pass_score'], 70.0),
+      weightMathFailure: numOr(['weight_math_failure', 'math_violation_penalty'], 40.0),
+      weightFontOutlier: numOr(['weight_font_outlier'], 25.0),
+      weightMetadataTamper: numOr(['weight_metadata_tamper'], 20.0),
+      weightWhiteoutOrIncremental: numOr(
+        ['weight_whiteout_or_incremental', 'whiteout_penalty', 'incremental_edit_penalty'],
+        45.0,
+      ),
+      weightIdElaTamper: numOr(['weight_id_ela_tamper', 'ela_anomaly_penalty'], 50.0),
+      weightIdElaSuspicious: numOr(['weight_id_ela_suspicious'], 25.0),
+      weightLivenessSpoof: numOr(['weight_liveness_spoof', 'liveness_failed_penalty'], 50.0),
+      weightDuplicateHash: numOr(['weight_duplicate_hash', 'repeat_submission_penalty'], 60.0),
+      weightCircularFraud: numOr(['weight_circular_fraud', 'circular_cashflow_penalty'], 45.0),
+      weightCircularSuspicious: numOr(['weight_circular_suspicious'], 25.0),
+      weightIdentityMismatch: numOr(['weight_identity_mismatch', 'identity_mismatch_penalty'], 55.0),
+      weightIdentityPartialMismatch: numOr(
+        ['weight_identity_partial_mismatch', 'identity_partial_penalty'],
+        20.0,
+      ),
+      hardBlockOnMathFailure: (json['hard_block_on_math_failure'] as bool?) ?? true,
+      hardBlockOnSpoof: (json['hard_block_on_spoof'] as bool?) ?? true,
+      hardBlockOnIdentityMismatch: (json['hard_block_on_identity_mismatch'] as bool?) ?? true,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'math_violation_penalty': mathViolationPenalty,
-        'font_outlier_penalty_per_unit': fontOutlierPenaltyPerUnit,
-        'font_outlier_threshold': fontOutlierThreshold,
-        'whiteout_penalty': whiteoutPenalty,
-        'incremental_edit_penalty': incrementalEditPenalty,
-        'repeat_submission_penalty': repeatSubmissionPenalty,
-        'circular_cashflow_penalty': circularCashflowPenalty,
-        'identity_mismatch_penalty': identityMismatchPenalty,
-        'identity_partial_penalty': identityPartialPenalty,
-        'ela_anomaly_penalty': elaAnomalyPenalty,
-        'liveness_failed_penalty': livenessFailedPenalty,
-        'moire_penalty': moirePenalty,
-        'static_face_penalty': staticFacePenalty,
-        'dpdp_noncompliant_penalty': dpdpNoncompliantPenalty,
-        'min_pass_score': minPassScore,
-        'review_threshold': reviewThreshold,
+        'flag_threshold': flagThreshold,
+        'block_threshold': blockThreshold,
+        'weight_math_failure': weightMathFailure,
+        'weight_font_outlier': weightFontOutlier,
+        'weight_metadata_tamper': weightMetadataTamper,
+        'weight_whiteout_or_incremental': weightWhiteoutOrIncremental,
+        'weight_id_ela_tamper': weightIdElaTamper,
+        'weight_id_ela_suspicious': weightIdElaSuspicious,
+        'weight_liveness_spoof': weightLivenessSpoof,
+        'weight_duplicate_hash': weightDuplicateHash,
+        'weight_circular_fraud': weightCircularFraud,
+        'weight_circular_suspicious': weightCircularSuspicious,
+        'weight_identity_mismatch': weightIdentityMismatch,
+        'weight_identity_partial_mismatch': weightIdentityPartialMismatch,
+        'hard_block_on_math_failure': hardBlockOnMathFailure,
+        'hard_block_on_spoof': hardBlockOnSpoof,
+        'hard_block_on_identity_mismatch': hardBlockOnIdentityMismatch,
       };
 }
 
@@ -277,6 +330,7 @@ class UnderwritingPolicy {
   final String description;
   final bool isActive;
   final PolicyRules rules;
+  final String updatedAt;
 
   UnderwritingPolicy({
     required this.id,
@@ -284,15 +338,32 @@ class UnderwritingPolicy {
     required this.description,
     required this.isActive,
     required this.rules,
+    this.updatedAt = '',
   });
 
   factory UnderwritingPolicy.fromJson(Map<String, dynamic> json) {
+    final rawRules = json['rules'] ?? json['rules_json'];
+    Map<String, dynamic> rulesMap = {};
+    if (rawRules is Map<String, dynamic>) {
+      rulesMap = rawRules;
+    } else if (rawRules is Map) {
+      rulesMap = Map<String, dynamic>.from(rawRules);
+    } else if (rawRules is String && rawRules.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawRules);
+        if (decoded is Map) {
+          rulesMap = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+
     return UnderwritingPolicy(
       id: (json['policy_id'] ?? json['id'] ?? '') as String,
       name: json['name'] as String? ?? '',
       description: json['description'] as String? ?? '',
       isActive: (json['is_active'] ?? false) as bool,
-      rules: PolicyRules.fromJson(json['rules'] as Map<String, dynamic>? ?? {}),
+      rules: PolicyRules.fromJson(rulesMap),
+      updatedAt: json['updated_at'] as String? ?? '',
     );
   }
 
@@ -303,6 +374,7 @@ class UnderwritingPolicy {
         'description': description,
         'is_active': isActive,
         'rules': rules.toJson(),
+        if (updatedAt.isNotEmpty) 'updated_at': updatedAt,
       };
 }
 
@@ -356,15 +428,16 @@ class RescoreCaseResponse {
 
   factory RescoreCaseResponse.fromJson(Map<String, dynamic> json) {
     return RescoreCaseResponse(
-      success: json['success'] as bool? ?? false,
+      success: json['success'] as bool? ?? true,
       caseId: json['case_id'] as String? ?? '',
       policyId: json['policy_id'] as String? ?? '',
       policyName: json['policy_name'] as String? ?? '',
-      oldVerdict: RiskVerdict.fromString(json['old_verdict'] as String?) ??
+      oldVerdict: RiskVerdict.fromString(
+              (json['previous_verdict'] ?? json['old_verdict']) as String?) ??
           RiskVerdict.allow,
       newVerdict: RiskVerdict.fromString(json['new_verdict'] as String?) ??
           RiskVerdict.allow,
-      oldScore: (json['old_score'] as num?)?.toDouble() ?? 0.0,
+      oldScore: ((json['previous_score'] ?? json['old_score']) as num?)?.toDouble() ?? 0.0,
       newScore: (json['new_score'] as num?)?.toDouble() ?? 0.0,
       scoreBreakdown: (json['score_breakdown'] as List<dynamic>?)
               ?.map((e) => ScoreSignal.fromJson(e as Map<String, dynamic>))
@@ -420,7 +493,7 @@ class WebhookEndpoint {
       active: json['active'] as bool? ?? true,
       createdAt: json['created_at'] as String? ?? '',
       secret: json['secret'] as String?,
-      maskedSecret: json['masked_secret'] as String?,
+      maskedSecret: (json['secret_preview'] ?? json['masked_secret']) as String?,
     );
   }
 
@@ -462,17 +535,18 @@ class WebhookDelivery {
   });
 
   factory WebhookDelivery.fromJson(Map<String, dynamic> json) {
+    final statusStr = json['status'] as String?;
     return WebhookDelivery(
       id: (json['delivery_id'] ?? json['id'] ?? '') as String,
       endpointId: (json['webhook_id'] ?? json['endpoint_id'] ?? '') as String,
-      event: json['event'] as String? ?? '',
-      caseId: json['case_id'] as String? ?? '',
-      responseCode: (json['response_code'] as num?)?.toInt() ?? 0,
-      success: json['success'] as bool? ?? false,
-      signatureHeader: json['signature_header'] as String? ?? '',
-      deliveredAt: json['delivered_at'] as String? ?? '',
+      event: (json['event_type'] ?? json['event'] ?? '') as String,
+      caseId: (json['case_id'] as String?) ?? '',
+      responseCode: ((json['http_status'] ?? json['response_code']) as num?)?.toInt() ?? 0,
+      success: json['success'] as bool? ?? (statusStr == 'DELIVERED'),
+      signatureHeader: (json['signature'] ?? json['signature_header'] ?? '') as String,
+      deliveredAt: (json['created_at'] ?? json['delivered_at'] ?? '') as String,
       durationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
-      error: json['error'] as String?,
+      error: (json['error_message'] ?? json['error']) as String?,
     );
   }
 

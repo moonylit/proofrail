@@ -84,7 +84,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
           SnackBar(
             content: Text(
               'Underwriting policy "${updated.name}" is now globally ACTIVE',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -95,7 +95,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
         setState(() => _isLoadingPolicies = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to activate policy: $e', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Failed to activate policy: $e', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -148,7 +148,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
     if (url.isEmpty || (!url.startsWith('http://') && !url.startsWith('https://'))) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Please enter a valid HTTP/HTTPS URL', style: AppTypography.mono(fontSize: 12)),
+          content: Text('Please enter a valid HTTP/HTTPS URL', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
           backgroundColor: AppColors.crimson,
         ),
       );
@@ -168,7 +168,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Webhook registered: ${res.id}', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Webhook registered: ${res.id}', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -179,7 +179,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
         setState(() => _isRegistering = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to register webhook: $e', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Failed to register webhook: $e', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -193,7 +193,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Webhook $id deleted', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Webhook $id deleted', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             duration: const Duration(seconds: 2),
           ),
         );
@@ -203,7 +203,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to delete webhook: $e', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Failed to delete webhook: $e', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -220,7 +220,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
           SnackBar(
             content: Text(
               'Test delivery: HTTP ${delivery.responseCode} (${delivery.durationMs}ms) - ${delivery.success ? "SUCCESS" : "FAILED"}',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             backgroundColor: delivery.success ? AppColors.emerald : AppColors.crimson,
             duration: const Duration(seconds: 3),
@@ -231,7 +231,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Webhook test ping error: $e', style: AppTypography.mono(fontSize: 12)),
+            content: Text('Webhook test ping error: $e', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -257,16 +257,16 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'INSTITUTIONAL GOVERNANCE & WEBHOOKS',
+                        'Risk Rules & Integrations',
                         style: AppTypography.mono(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5,
+                          letterSpacing: 0.2,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Manage underwriting risk profiles, credit decision thresholds, and HMAC-SHA256 signed event dispatchers.',
+                        'Choose how strict automated fraud checks should be, or connect external bank systems.',
                         style: AppTypography.sans(fontSize: 13, color: AppColors.textSecondary),
                       ),
                     ],
@@ -275,9 +275,9 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                 const SizedBox(width: 16),
                 Row(
                   children: [
-                    _navBtn(0, 'Policy Engine', Icons.tune_outlined),
+                    _navBtn(0, 'Risk Profiles', Icons.tune_outlined),
                     const SizedBox(width: 8),
-                    _navBtn(1, 'Signed Webhooks', Icons.webhook_outlined),
+                    _navBtn(1, 'Bank Webhooks', Icons.webhook_outlined),
                   ],
                 ),
               ],
@@ -351,7 +351,14 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
             Text('Failed to load policies: $_policyError',
                 style: AppTypography.mono(fontSize: 12, color: AppColors.crimson)),
             const Spacer(),
-            OutlinedButton(onPressed: _fetchPolicies, child: const Text('Retry')),
+            OutlinedButton(
+              onPressed: _fetchPolicies,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.textPrimary,
+                side: const BorderSide(color: AppColors.border),
+              ),
+              child: const Text('Retry'),
+            ),
           ],
         ),
       );
@@ -364,7 +371,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'ACTIVE UNDERWRITING POLICIES (${_policies.length})',
+              'RISK PROFILES (${_policies.length})',
               style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
             ),
             IconButton(
@@ -422,7 +429,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                         ),
                       ),
                       child: Text(
-                        isActive ? 'ACTIVE POLICY' : 'INACTIVE PROFILE',
+                        isActive ? 'ACTIVE PROFILE' : 'AVAILABLE',
                         style: AppTypography.mono(
                           fontSize: 9,
                           fontWeight: FontWeight.w700,
@@ -438,11 +445,17 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.textPrimary,
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
-                    child: Text('Activate Policy',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                    child: Text(
+                      'Use This Profile',
+                      style: AppTypography.mono(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -458,23 +471,21 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
             ),
           ),
 
-          // Rules Table
+          // Key Metrics (5 clear metrics from real policy JSON)
           Padding(
             padding: const EdgeInsets.all(16),
             child: Wrap(
-              spacing: 16,
+              spacing: 12,
               runSpacing: 10,
               children: [
-                _ruleItem('Min Pass Score', '${rules.minPassScore.toStringAsFixed(0)} pts'),
-                _ruleItem('Review Threshold', '${rules.reviewThreshold.toStringAsFixed(0)} pts'),
-                _ruleItem('Math Violation Penalty', '-${rules.mathViolationPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Whiteout Layer Penalty', '-${rules.whiteoutPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Incremental Edit Penalty', '-${rules.incrementalEditPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Repeat Fraud Penalty', '-${rules.repeatSubmissionPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Circular Cashflow Penalty', '-${rules.circularCashflowPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Identity Mismatch Penalty', '-${rules.identityMismatchPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Liveness Spoof Penalty', '-${rules.livenessFailedPenalty.toStringAsFixed(0)} pts'),
-                _ruleItem('Screen Moiré Penalty', '-${rules.moirePenalty.toStringAsFixed(0)} pts'),
+                _ruleItem('Flag Threshold', 'Score >= ${rules.flagThreshold.toStringAsFixed(0)}'),
+                _ruleItem('Auto-Block Threshold', 'Score >= ${rules.blockThreshold.toStringAsFixed(0)}'),
+                _ruleItem('Math Failure', '+${rules.weightMathFailure.toStringAsFixed(0)} pts'),
+                _ruleItem(
+                  'ID / Liveness Fraud',
+                  '+${rules.weightIdElaTamper.toStringAsFixed(0)} / +${rules.weightLivenessSpoof.toStringAsFixed(0)} pts',
+                ),
+                _ruleItem('Circular Cashflow', '+${rules.weightCircularFraud.toStringAsFixed(0)} pts'),
               ],
             ),
           ),
@@ -581,7 +592,7 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                           )
                         : Text('Register Endpoint',
-                            style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                            style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
                   ),
                 ],
               ),
@@ -767,9 +778,13 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
                           children: [
                             _td(d.id),
                             _td(d.event, bold: true),
-                            _td(d.caseId),
-                            _td('HTTP ${d.responseCode}', color: isOk ? AppColors.emerald : AppColors.crimson, bold: true),
-                            _td('${d.durationMs}ms'),
+                            _td(d.caseId.isEmpty ? 'SYSTEM' : d.caseId),
+                            _td(
+                              d.responseCode > 0 ? 'HTTP ${d.responseCode}' : 'FAILED',
+                              color: isOk ? AppColors.emerald : AppColors.crimson,
+                              bold: true,
+                            ),
+                            _td(d.durationMs > 0 ? '${d.durationMs}ms' : '—'),
                             _td(Formatters.compactDateTime(d.deliveredAt)),
                           ],
                         );
@@ -841,6 +856,8 @@ class _GovernanceScreenState extends State<GovernanceScreen> {
             icon: const Icon(Icons.send_outlined, size: 13),
             label: Text('Test Ping', style: AppTypography.mono(fontSize: 11)),
             style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.textPrimary,
+              side: const BorderSide(color: AppColors.border),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             ),
           ),

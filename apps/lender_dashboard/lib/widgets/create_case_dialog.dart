@@ -247,6 +247,7 @@ class _CreateCaseDialogState extends State<CreateCaseDialog> {
                         style: AppTypography.mono(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
+                          color: Colors.white,
                         ),
                       ),
               ),
@@ -414,7 +415,7 @@ class _CreateCaseDialogState extends State<CreateCaseDialog> {
                 ),
                 child: Text(
                   'Open Investigation Room',
-                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w600),
+                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white),
                 ),
               ),
             ),
