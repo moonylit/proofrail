@@ -180,6 +180,12 @@ class BorrowerUnitTest {
         assertNotNull(parsed3)
         assertEquals("http://192.168.1.42:4000", parsed3!!.gatewayUrl)
         assertEquals("case-react-789", parsed3.caseId)
+
+        val urlWithQueryAndWhitespace = "  http://192.168.1.5:4000/verify/case-123?source=lender_qr  "
+        val parsed4 = QrPayloadParser.parse(urlWithQueryAndWhitespace)
+        assertNotNull(parsed4)
+        assertEquals("http://192.168.1.5:4000", parsed4!!.gatewayUrl)
+        assertEquals("case-123", parsed4.caseId)
     }
 
     @Test
@@ -195,6 +201,22 @@ class BorrowerUnitTest {
         assertNotNull(parsed2)
         assertEquals("http://10.0.2.2:4000", parsed2!!.gatewayUrl)
         assertEquals("case-999", parsed2.caseId)
+
+        val encodedWebDeepLink =
+            "proofrail://verify?case_id=case-web-001&gateway_url=http%3A%2F%2F192.168.1.9%3A4000&flash=%2300FF00%2C%230066FF%2C%23FF00AA"
+        val parsed3 = QrPayloadParser.parse(encodedWebDeepLink)
+        assertNotNull(parsed3)
+        assertEquals("http://192.168.1.9:4000", parsed3!!.gatewayUrl)
+        assertEquals("case-web-001", parsed3.caseId)
+        assertEquals(listOf("#00FF00", "#0066FF", "#FF00AA"), parsed3.flashChallenge)
+    }
+
+    @Test
+    fun testQrPayloadParserNonProofRailReturnsNull() {
+        assertNull(QrPayloadParser.parse(""))
+        assertNull(QrPayloadParser.parse("upi://pay?pa=merchant@upi&pn=Store"))
+        assertNull(QrPayloadParser.parse("WIFI:S:MyNetwork;T:WPA;P:secret;;"))
+        assertNull(QrPayloadParser.parse("https://example.com/about"))
     }
 
     @Test

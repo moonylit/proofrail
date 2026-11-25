@@ -81,7 +81,7 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
     // Google ML Kit
-    implementation("com.google.mlkit:barcode-scanning:17.2.0")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.mlkit:text-recognition:16.0.0")
 
     // Networking & Coroutines
