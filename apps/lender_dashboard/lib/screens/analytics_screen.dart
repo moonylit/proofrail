@@ -117,7 +117,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 ElevatedButton.icon(
                   onPressed: _loadAnalytics,
                   icon: const Icon(Icons.refresh, size: 16),
-                  label: Text('Check for Cases', style: AppTypography.mono(fontSize: 12)),
+                  label: Text('Check for Cases', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.textPrimary,
                     foregroundColor: Colors.white,

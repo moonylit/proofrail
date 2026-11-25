@@ -148,7 +148,7 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
               foregroundColor: Colors.white,
             ),
             child: Text('Confirm Revocation',
-                style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
           ),
         ],
       ),
@@ -453,6 +453,7 @@ class _TrustTokenCardState extends State<TrustTokenCard> {
                                 style: AppTypography.mono(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
+                                  color: Colors.white,
                                 ),
                               ),
                       ),

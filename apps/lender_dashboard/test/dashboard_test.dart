@@ -363,6 +363,95 @@ void main() {
       expect(policy.rules.mathViolationPenalty, 50.0);
     });
 
+    test('parses Strict NBFC and Balanced Standard into DIFFERENT threshold values from real Rust policy JSON', () {
+      final balancedJson = {
+        'policy_id': 'balanced_standard',
+        'name': 'Balanced Standard',
+        'description': 'Balanced institutional risk scoring profile',
+        'is_active': true,
+        'rules': {
+          'flag_threshold': 25.0,
+          'block_threshold': 70.0,
+          'weight_math_failure': 40.0,
+          'weight_font_outlier': 25.0,
+          'weight_metadata_tamper': 20.0,
+          'weight_whiteout_or_incremental': 45.0,
+          'weight_id_ela_tamper': 50.0,
+          'weight_id_ela_suspicious': 25.0,
+          'weight_liveness_spoof': 50.0,
+          'weight_duplicate_hash': 60.0,
+          'weight_circular_fraud': 45.0,
+          'weight_circular_suspicious': 25.0,
+          'weight_identity_mismatch': 55.0,
+          'weight_identity_partial_mismatch': 20.0,
+          'hard_block_on_math_failure': true,
+          'hard_block_on_spoof': true,
+          'hard_block_on_identity_mismatch': true,
+        },
+        'updated_at': '2026-11-25T00:00:00Z',
+      };
+
+      final strictJson = {
+        'policy_id': 'strict_nbfc',
+        'name': 'Strict NBFC Institutional',
+        'description': 'Zero-tolerance institutional underwriting profile',
+        'is_active': false,
+        'rules': {
+          'flag_threshold': 15.0,
+          'block_threshold': 45.0,
+          'weight_math_failure': 50.0,
+          'weight_font_outlier': 35.0,
+          'weight_metadata_tamper': 35.0,
+          'weight_whiteout_or_incremental': 50.0,
+          'weight_id_ela_tamper': 55.0,
+          'weight_id_ela_suspicious': 35.0,
+          'weight_liveness_spoof': 55.0,
+          'weight_duplicate_hash': 65.0,
+          'weight_circular_fraud': 50.0,
+          'weight_circular_suspicious': 45.0,
+          'weight_identity_mismatch': 60.0,
+          'weight_identity_partial_mismatch': 40.0,
+          'hard_block_on_math_failure': true,
+          'hard_block_on_spoof': true,
+          'hard_block_on_identity_mismatch': true,
+        },
+        'updated_at': '2026-11-25T00:00:00Z',
+      };
+
+      final balanced = UnderwritingPolicy.fromJson(balancedJson);
+      final strict = UnderwritingPolicy.fromJson(strictJson);
+
+      expect(balanced.rules.flagThreshold, 25.0);
+      expect(balanced.rules.blockThreshold, 70.0);
+      expect(balanced.rules.weightMathFailure, 40.0);
+      expect(balanced.rules.weightCircularFraud, 45.0);
+
+      expect(strict.rules.flagThreshold, 15.0);
+      expect(strict.rules.blockThreshold, 45.0);
+      expect(strict.rules.weightMathFailure, 50.0);
+      expect(strict.rules.weightCircularFraud, 50.0);
+
+      expect(strict.rules.flagThreshold, isNot(equals(balanced.rules.flagThreshold)));
+      expect(strict.rules.blockThreshold, isNot(equals(balanced.rules.blockThreshold)));
+      expect(strict.rules.weightMathFailure, isNot(equals(balanced.rules.weightMathFailure)));
+      expect(strict.rules.weightIdElaTamper, isNot(equals(balanced.rules.weightIdElaTamper)));
+    });
+
+    test('parses real Rust verify-chain JSON with head_hash cleanly', () {
+      final rustChainJson = {
+        'valid': true,
+        'total_entries': 27,
+        'head_hash': 'f1e2d3c4b5a69788f1e2d3c4b5a69788f1e2d3c4b5a69788f1e2d3c4b5a69788',
+        'broken_at_seq': null,
+        'reason': null,
+      };
+      final parsed = ChainVerificationResult.fromJson(rustChainJson);
+      expect(parsed.valid, isTrue);
+      expect(parsed.totalEntries, 27);
+      expect(parsed.headHash, 'f1e2d3c4b5a69788f1e2d3c4b5a69788f1e2d3c4b5a69788f1e2d3c4b5a69788');
+      expect(parsed.verifiedAt, isNotEmpty);
+    });
+
     test('parses ChainVerificationResult and CaseAuditResponse', () {
       final chainJson = {
         'valid': true,
@@ -511,9 +600,8 @@ void main() {
             jsonEncode({
               'valid': true,
               'total_entries': 5,
-              'latest_hash': 'abc',
-              'genesis_hash': 'GENESIS',
-              'verified_at': '2026-11-24T12:00:00Z',
+              'head_hash': 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+              'broken_at_seq': null,
             }),
             200,
           );
@@ -549,8 +637,12 @@ void main() {
                   'description': 'Balanced policy',
                   'is_active': true,
                   'rules': {
-                    'min_pass_score': 70.0,
-                    'review_threshold': 50.0,
+                    'flag_threshold': 25.0,
+                    'block_threshold': 70.0,
+                    'weight_math_failure': 40.0,
+                    'weight_id_ela_tamper': 50.0,
+                    'weight_liveness_spoof': 50.0,
+                    'weight_circular_fraud': 45.0,
                   },
                 }
               ],
@@ -560,7 +652,7 @@ void main() {
           );
         }
         if (request.url.path == '/api/v1/webhooks') {
-          return http.Response(jsonEncode({'endpoints': [], 'total': 0}), 200);
+          return http.Response(jsonEncode({'webhooks': [], 'total': 0}), 200);
         }
         if (request.url.path == '/api/v1/webhooks/deliveries') {
           return http.Response(jsonEncode({'deliveries': [], 'total': 0}), 200);
@@ -585,8 +677,8 @@ void main() {
       // Verify 5 Navigation Items
       expect(find.text('Cases'), findsOneWidget);
       expect(find.text('Analytics'), findsOneWidget);
-      expect(find.text('Trust Verifier'), findsOneWidget);
-      expect(find.text('Governance'), findsOneWidget);
+      expect(find.text('Verify Proof'), findsOneWidget);
+      expect(find.text('Risk Rules'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
 
       // Verify initial view is Cases (Underwriting Queue)
@@ -597,18 +689,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('PORTFOLIO FRAUD INTELLIGENCE'), findsOneWidget);
 
-      // Switch to Trust Verifier view
-      await tester.tap(find.text('Trust Verifier'));
+      // Switch to Verify Proof view
+      await tester.tap(find.text('Verify Proof'));
       await tester.pumpAndSettle();
-      expect(find.text('STANDALONE TRUST TOKEN & AUDIT CONSOLE'), findsOneWidget);
-      expect(find.text('Verify Ed25519 Signature'), findsOneWidget);
+      expect(find.text('Certificate & Tamper Verifier'), findsOneWidget);
+      expect(find.text('Verify Certificate'), findsOneWidget);
+      expect(find.text('Tamper-Proof Audit Trail'), findsOneWidget);
+      expect(find.text('abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890'), findsOneWidget);
 
-      // Switch to Governance view
-      await tester.tap(find.text('Governance'));
+      // Switch to Risk Rules view
+      await tester.tap(find.text('Risk Rules'));
       await tester.pumpAndSettle();
-      expect(find.text('INSTITUTIONAL GOVERNANCE & WEBHOOKS'), findsOneWidget);
-      expect(find.text('Policy Engine'), findsOneWidget);
-      expect(find.text('Signed Webhooks'), findsOneWidget);
+      expect(find.text('Risk Rules & Integrations'), findsOneWidget);
+      expect(find.text('Risk Profiles'), findsOneWidget);
+      expect(find.text('Bank Webhooks'), findsOneWidget);
+      expect(find.text('Score >= 25'), findsOneWidget);
+      expect(find.text('Score >= 70'), findsOneWidget);
 
       // Switch to Settings view
       await tester.tap(find.text('Settings'));

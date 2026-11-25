@@ -455,7 +455,7 @@ class GatewayClient {
     }
 
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final list = data['endpoints'] as List<dynamic>? ?? [];
+    final list = (data['webhooks'] ?? data['endpoints']) as List<dynamic>? ?? [];
     return list
         .map((e) => WebhookEndpoint.fromJson(e as Map<String, dynamic>))
         .toList();

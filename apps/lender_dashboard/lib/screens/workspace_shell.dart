@@ -159,14 +159,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                     ),
                     _buildNavItem(
                       index: 2,
-                      label: 'Trust Verifier',
+                      label: 'Verify Proof',
                       icon: Icons.verified_user_outlined,
                       selectedIcon: Icons.verified_user,
                       isCompact: isCompact,
                     ),
                     _buildNavItem(
                       index: 3,
-                      label: 'Governance',
+                      label: 'Risk Rules',
                       icon: Icons.gavel_outlined,
                       selectedIcon: Icons.gavel,
                       isCompact: isCompact,

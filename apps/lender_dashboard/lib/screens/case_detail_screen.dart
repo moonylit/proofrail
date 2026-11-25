@@ -111,7 +111,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             SnackBar(
               content: Text(
                 'Selected file contains no data.',
-                style: AppTypography.mono(fontSize: 12),
+                style: AppTypography.mono(fontSize: 12, color: Colors.white),
               ),
               backgroundColor: AppColors.crimson,
             ),
@@ -137,7 +137,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'PDF analyzed successfully: $filename',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -156,7 +156,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             SnackBar(
               content: Text(
                 'PDF upload failed: $e',
-                style: AppTypography.mono(fontSize: 12),
+                style: AppTypography.mono(fontSize: 12, color: Colors.white),
               ),
               backgroundColor: AppColors.crimson,
             ),
@@ -212,7 +212,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               backgroundColor: AppColors.textPrimary,
               foregroundColor: Colors.white,
             ),
-            child: Text('Unlock & Analyze', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+            child: Text('Unlock & Analyze', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
           ),
         ],
       ),
@@ -239,7 +239,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
             SnackBar(
               content: Text(
                 'Selected image contains no data.',
-                style: AppTypography.mono(fontSize: 12),
+                style: AppTypography.mono(fontSize: 12, color: Colors.white),
               ),
               backgroundColor: AppColors.crimson,
             ),
@@ -264,7 +264,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'ID Document uploaded and verified: ${file.name}',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -277,7 +277,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'ID upload failed: $e',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             backgroundColor: AppColors.crimson,
           ),
@@ -312,7 +312,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'Case re-scored under ${res.policyName}: ${res.oldVerdict.toApiString()} -> ${res.newVerdict.toApiString()} (${res.oldScore.toStringAsFixed(1)} -> ${res.newScore.toStringAsFixed(1)})',
-              style: AppTypography.mono(fontSize: 11),
+              style: AppTypography.mono(fontSize: 11, color: Colors.white),
             ),
             duration: const Duration(seconds: 3),
           ),
@@ -323,7 +323,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
         setState(() => _isActionRunning = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Re-score failed: $e', style: AppTypography.mono(fontSize: 11)),
+            content: Text('Re-score failed: $e', style: AppTypography.mono(fontSize: 11, color: Colors.white)),
             backgroundColor: AppColors.crimson,
           ),
         );
@@ -353,7 +353,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'Decision recorded: ${decision.name.toUpperCase()}',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -366,7 +366,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
           SnackBar(
             content: Text(
               'Failed to submit decision: $e',
-              style: AppTypography.mono(fontSize: 12),
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             backgroundColor: AppColors.crimson,
           ),
@@ -383,7 +383,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
       SnackBar(
         content: Text(
           'Compliance audit JSON copied to clipboard',
-          style: AppTypography.mono(fontSize: 11),
+          style: AppTypography.mono(fontSize: 11, color: Colors.white),
         ),
         duration: const Duration(seconds: 2),
       ),
@@ -466,7 +466,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                     Clipboard.setData(ClipboardData(text: verifyUrl));
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Mobile verification link copied to clipboard', style: AppTypography.mono(fontSize: 11)),
+                        content: Text('Mobile verification link copied to clipboard', style: AppTypography.mono(fontSize: 11, color: Colors.white)),
                         duration: const Duration(seconds: 2),
                       ),
                     );
@@ -574,7 +574,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                           Clipboard.setData(ClipboardData(text: c.id));
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Case ID copied', style: AppTypography.mono(fontSize: 11)),
+                              content: Text('Case ID copied', style: AppTypography.mono(fontSize: 11, color: Colors.white)),
                               duration: const Duration(seconds: 1),
                             ),
                           );
@@ -622,7 +622,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                     onPressed: _isActionRunning ? null : () => _pickAndUploadPdf(),
                     icon: const Icon(Icons.picture_as_pdf_outlined, size: 14),
                     label: Text('Upload Bank PDF',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600)),
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.textPrimary,
                       foregroundColor: Colors.white,
@@ -718,7 +718,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
                     child: Text('Approve Loan',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
                   ),
                   const SizedBox(width: 8),
 
@@ -735,7 +735,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                     ),
                     child: Text('Reject (Fraud)',
-                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                        style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
                   ),
                   const SizedBox(width: 8),
 
@@ -1066,7 +1066,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                   ),
-                  child: Text('Approve', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                  child: Text('Approve', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
@@ -1078,7 +1078,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                   ),
-                  child: Text('Reject', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                  child: Text('Reject', style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white)),
                 ),
               ],
             )
@@ -1528,7 +1528,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
                 onTap: () {
                   Clipboard.setData(ClipboardData(text: rep.sha256));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('SHA-256 copied', style: AppTypography.mono(fontSize: 10))),
+                    SnackBar(content: Text('SHA-256 copied', style: AppTypography.mono(fontSize: 10, color: Colors.white))),
                   );
                 },
                 child: const Icon(Icons.copy, size: 12, color: AppColors.textSecondary),
@@ -2049,7 +2049,7 @@ class _CaseDetailScreenState extends State<CaseDetailScreen> {
               backgroundColor: AppColors.textPrimary,
               foregroundColor: Colors.white,
             ),
-            child: Text('Retry', style: AppTypography.mono(fontSize: 12)),
+            child: Text('Retry', style: AppTypography.mono(fontSize: 12, color: Colors.white)),
           ),
         ],
       ),

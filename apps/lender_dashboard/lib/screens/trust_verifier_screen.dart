@@ -142,8 +142,8 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Loaded Trust Token for Case ${signedCase.id}',
-              style: AppTypography.mono(fontSize: 12),
+              'Loaded certificate for Case ${signedCase.id}',
+              style: AppTypography.mono(fontSize: 12, color: Colors.white),
             ),
             duration: const Duration(seconds: 2),
           ),
@@ -228,16 +228,16 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'STANDALONE TRUST TOKEN & AUDIT CONSOLE',
+                        'Certificate & Tamper Verifier',
                         style: AppTypography.mono(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5,
+                          letterSpacing: 0.2,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Public Ed25519 signature verifier, RFC 7517 JWKS discovery, hash-chained ledger verifier, and token revocation registry.',
+                        'Verify that an approved ProofRail loan report has not been altered after issuance.',
                         style: AppTypography.sans(fontSize: 13, color: AppColors.textSecondary),
                       ),
                     ],
@@ -248,7 +248,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                   onPressed: _isLoadingLatest ? null : _loadLatestToken,
                   icon: const Icon(Icons.download_outlined, size: 15),
                   label: Text(
-                    _isLoadingLatest ? 'Loading...' : 'Load Latest Case Token',
+                    _isLoadingLatest ? 'Loading...' : 'Load Latest Case Certificate',
                     style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                   style: OutlinedButton.styleFrom(
@@ -278,11 +278,11 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'TRUST TOKEN PAYLOAD (JSON)',
+                          'LOAN REPORT CERTIFICATE (JSON)',
                           style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700),
                         ),
                         Text(
-                          'ALGORITHM: Ed25519 / PROOFRAIL-ATT',
+                          'DIGITAL SEAL: Ed25519 / PROOFRAIL-ATT',
                           style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary),
                         ),
                       ],
@@ -296,7 +296,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                       maxLines: 10,
                       style: AppTypography.mono(fontSize: 12, color: AppColors.textPrimary),
                       decoration: InputDecoration(
-                        hintText: 'Paste a ProofRail Trust Token JSON here or click "Load Latest Case Token" above...',
+                        hintText: 'Paste a ProofRail certificate JSON here or click "Load Latest Case Certificate" above...',
                         hintStyle: AppTypography.mono(fontSize: 12, color: AppColors.textTertiary),
                         filled: true,
                         fillColor: AppColors.canvas,
@@ -336,10 +336,14 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                                   height: 14,
                                   child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                                 )
-                              : const Icon(Icons.verified_outlined, size: 16),
+                              : const Icon(Icons.verified_outlined, size: 16, color: Colors.white),
                           label: Text(
-                            'Verify Ed25519 Signature',
-                            style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
+                            'Verify Certificate',
+                            style: AppTypography.mono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.textPrimary,
@@ -353,10 +357,11 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                           onPressed: _isVerifying ? null : () => _verifyToken(mutateOneChar: true),
                           icon: const Icon(Icons.security_update_warning_outlined, size: 16, color: AppColors.crimson),
                           label: Text(
-                            'Mutate 1 Char & Re-Verify',
+                            'Test Tampering (Edit 1 Char)',
                             style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.crimson),
                           ),
                           style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.crimson,
                             side: BorderSide(color: AppColors.crimson.withValues(alpha: 0.4)),
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
@@ -404,10 +409,10 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
         : (isValid ? AppColors.emeraldLight : AppColors.crimsonLight);
 
     final statusText = isRevoked
-        ? 'REVOKED TOKEN — INVALIDATED IN REGISTRY'
+        ? 'CERTIFICATE REVOKED — INVALIDATED IN REGISTRY'
         : (isValid
-            ? 'CRYPTOGRAPHIC SIGNATURE AUTHENTIC'
-            : 'VERIFICATION FAILED — TAMPER DETECTED');
+            ? 'CERTIFICATE AUTHENTIC — REPORT UNCHANGED'
+            : 'VERIFICATION FAILED — TAMPERING DETECTED');
 
     return Container(
       padding: const EdgeInsets.all(20),
@@ -484,12 +489,12 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'TAMPER-EVIDENT AUDIT LEDGER CHAIN VERIFIER',
-                      style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+                      'Tamper-Proof Audit Trail',
+                      style: AppTypography.mono(fontSize: 14, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Verifies recursive SHA-256 prev_hash links across all system transactions.',
+                      'Confirms no past case decision or record was silently edited in the database.',
                       style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
                     ),
                   ],
@@ -505,7 +510,11 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.refresh, size: 14),
-                label: Text('Verify Chain', style: AppTypography.mono(fontSize: 11)),
+                label: Text('Verify Audit Trail', style: AppTypography.mono(fontSize: 11)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.border),
+                ),
               ),
             ],
           ),
@@ -529,7 +538,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                     ),
                   ),
                   child: Text(
-                    _chainResult!.valid ? 'CHAIN VALID / INTACT' : 'INTEGRITY COMPROMISED',
+                    _chainResult!.valid ? 'AUDIT TRAIL INTACT' : 'INTEGRITY COMPROMISED',
                     style: AppTypography.mono(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -539,7 +548,7 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                 ),
                 const SizedBox(width: 14),
                 Text(
-                  'TOTAL BLOCKS: ${_chainResult!.totalEntries}',
+                  'TOTAL RECORDS: ${_chainResult!.totalEntries}',
                   style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700),
                 ),
                 const Spacer(),
@@ -550,8 +559,14 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
               ],
             ),
             const SizedBox(height: 12),
-            _resultRow('GENESIS HASH', _chainResult!.genesisHash),
-            _resultRow('LATEST BLOCK HASH', _chainResult!.latestHash),
+            _resultRow(
+              'LATEST BLOCK HASH',
+              _chainResult!.headHash.isNotEmpty ? _chainResult!.headHash : 'GENESIS',
+            ),
+            if (_chainResult!.brokenAtSeq != null)
+              _resultRow('BROKEN AT RECORD', '#${_chainResult!.brokenAtSeq}'),
+            if (_chainResult!.reason != null && _chainResult!.reason!.isNotEmpty)
+              _resultRow('AUDIT NOTE', _chainResult!.reason!),
           ],
         ],
       ),
@@ -559,85 +574,90 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
   }
 
   Widget _buildJwksCard() {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.card,
+    return Material(
+      color: AppColors.card,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.border),
+        side: const BorderSide(color: AppColors.border),
       ),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          title: Text(
+            'Developer / Partner Bank Key (JWKS)',
+            style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+          subtitle: Text(
+            'Public verification key endpoint (/.well-known/jwks.json) for external bank integration.',
+            style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'RFC 7517 JWKS PUBLIC KEY DISCOVERY',
-                      style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Standard endpoint at /.well-known/jwks.json for third-party loan syndication.',
-                      style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
               OutlinedButton.icon(
                 onPressed: _isLoadingJwks ? null : _fetchJwks,
                 icon: const Icon(Icons.vpn_key_outlined, size: 14),
-                label: Text('Fetch JWKS', style: AppTypography.mono(fontSize: 11)),
+                label: Text('Refresh Key', style: AppTypography.mono(fontSize: 11)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.border),
+                ),
               ),
+              const SizedBox(width: 8),
+              const Icon(Icons.expand_more, color: AppColors.textSecondary),
             ],
           ),
-          const SizedBox(height: 16),
-          const Divider(height: 1, color: AppColors.border),
-          const SizedBox(height: 16),
-          if (_jwksError != null)
-            Text('Error: $_jwksError', style: AppTypography.mono(fontSize: 11, color: AppColors.crimson))
-          else if (_jwksResult != null && _jwksResult!.keys.isNotEmpty) ...[
-            ..._jwksResult!.keys.map((k) {
-              return Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.canvas,
-                  borderRadius: BorderRadius.circular(4),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text('KID: ${k.kid}',
-                            style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
-                        const SizedBox(width: 12),
-                        Text('KTY: ${k.kty}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
-                        const SizedBox(width: 8),
-                        Text('CRV: ${k.crv}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
-                        const SizedBox(width: 8),
-                        Text('USE: ${k.keyUse}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
-                        const SizedBox(width: 8),
-                        Text('ALG: ${k.alg}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    _resultRow('PUBLIC KEY (X)', k.x),
-                  ],
-                ),
-              );
-            }),
-          ] else ...[
-            Text('No active public keys discovered.', style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary)),
+          children: [
+            const Divider(height: 1, color: AppColors.border),
+            const SizedBox(height: 14),
+            if (_jwksError != null)
+              Text('Error: $_jwksError', style: AppTypography.mono(fontSize: 11, color: AppColors.crimson))
+            else if (_jwksResult != null && _jwksResult!.keys.isNotEmpty) ...[
+              ..._jwksResult!.keys.map((k) {
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvas,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text('KID: ${k.kid}',
+                              style: AppTypography.mono(fontSize: 11, fontWeight: FontWeight.w700)),
+                          const SizedBox(width: 12),
+                          Text('KTY: ${k.kty}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                          const SizedBox(width: 8),
+                          Text('CRV: ${k.crv}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                          const SizedBox(width: 8),
+                          Text('USE: ${k.keyUse}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                          const SizedBox(width: 8),
+                          Text('ALG: ${k.alg}', style: AppTypography.mono(fontSize: 10, color: AppColors.textSecondary)),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      _resultRow('PUBLIC KEY (X)', k.x),
+                      const SizedBox(height: 4),
+                      _resultRow(
+                        'RAW JWKS JSON',
+                        const JsonEncoder.withIndent('  ').convert(_jwksResult!.toJson()),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ] else ...[
+              Text('No active public keys discovered.', style: AppTypography.mono(fontSize: 11, color: AppColors.textSecondary)),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -661,12 +681,12 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'TRUST TOKEN REVOCATION REGISTRY',
+                      'Revoked Certificates Registry',
                       style: AppTypography.mono(fontSize: 13, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Invalidated trust tokens flagged for compliance, fraud, or secondary audit breach.',
+                      'Certificates invalidated due to post-approval fraud or compliance holds.',
                       style: AppTypography.sans(fontSize: 12, color: AppColors.textSecondary),
                     ),
                   ],
@@ -677,6 +697,10 @@ class _TrustVerifierScreenState extends State<TrustVerifierScreen> {
                 onPressed: _isLoadingRevocations ? null : _fetchRevocations,
                 icon: const Icon(Icons.refresh, size: 14),
                 label: Text('Refresh Registry', style: AppTypography.mono(fontSize: 11)),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.border),
+                ),
               ),
             ],
           ),

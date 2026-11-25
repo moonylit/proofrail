@@ -218,9 +218,9 @@ class _MobileBorrowerScreenState extends State<MobileBorrowerScreen> {
       SnackBar(
         content: Text(
           msg,
-          style: AppTypography.mono(fontSize: 12),
+          style: AppTypography.mono(fontSize: 12, color: Colors.white),
         ),
-        backgroundColor: isError ? AppColors.crimson : AppColors.card,
+        backgroundColor: isError ? AppColors.crimson : AppColors.textPrimary,
         duration: const Duration(seconds: 3),
       ),
     );
@@ -648,7 +648,7 @@ class _MobileBorrowerScreenState extends State<MobileBorrowerScreen> {
                 )
               : Text(
                   'Choose Bank Statement PDF',
-                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
+                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
                 ),
         ),
       ],
@@ -722,7 +722,7 @@ class _MobileBorrowerScreenState extends State<MobileBorrowerScreen> {
                 )
               : Text(
                   'Take Photo or Upload ID Image',
-                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
+                  style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
                 ),
         ),
       ],
@@ -777,7 +777,7 @@ class _MobileBorrowerScreenState extends State<MobileBorrowerScreen> {
           ),
           child: Text(
             'Start Web Camera Liveness',
-            style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700),
+            style: AppTypography.mono(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white),
           ),
         ),
         const SizedBox(height: 12),

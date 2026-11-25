@@ -976,6 +976,9 @@ class E2EVerifier:
         self.assert_true(chain_data.get("valid") is True, "Audit ledger chain remains 100% valid after policy & webhook operations")
         log_info(f"Audit ledger intact with {chain_data.get('total_entries')} hash-chained entries.")
 
+        # 9. Clean up temporary E2E test policy from local DB
+        cleanup_test_policy()
+
         server.shutdown()
 
     # =========================================================================
@@ -1000,6 +1003,21 @@ def start_local_service(cmd: List[str], cwd: Path, name: str) -> subprocess.Pope
         stderr=subprocess.DEVNULL,
         shell=False,
     )
+
+
+def cleanup_test_policy():
+    """Remove temporary E2E test policy from local SQLite DB so only built-in policies remain."""
+    import sqlite3
+    db_file = ROOT_DIR / "services" / "gateway" / "data" / "proofrail.db"
+    if not db_file.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(db_file), timeout=5.0)
+        conn.execute("DELETE FROM underwriting_policies WHERE policy_id = ?", ("fintech_pilot_v1",))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 def wait_for_url(url: str, timeout_seconds: int = 25) -> bool:
@@ -1112,6 +1130,7 @@ def main():
         exit_code = 1
 
     finally:
+        cleanup_test_policy()
         for p in spawned_procs:
             try:
                 p.terminate()
