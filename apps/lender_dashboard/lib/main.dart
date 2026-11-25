@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
-import 'screens/mobile_borrower_screen.dart';
+import 'screens/borrower_portal_screen.dart';
 import 'screens/workspace_shell.dart';
 import 'theme/app_theme.dart';
 
@@ -12,29 +12,26 @@ void main() {
 class ProofRailLenderApp extends StatelessWidget {
   const ProofRailLenderApp({super.key});
 
-  static String? extractVerifyCaseId() {
-    if (!kIsWeb) return null;
-    final fragment = Uri.base.fragment;
-    if (fragment.isNotEmpty) {
-      final clean = fragment.startsWith('/') ? fragment : '/$fragment';
-      final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(clean);
-      if (match != null) {
-        return match.group(1);
+  static ({bool isBorrowerPortal, String? caseId}) extractBorrowerRoute() {
+    if (!kIsWeb) return (isBorrowerPortal: false, caseId: null);
+    final candidates = [Uri.base.fragment, Uri.base.path];
+    for (final raw in candidates) {
+      if (raw.isEmpty) continue;
+      final clean = raw.startsWith('/') ? raw : '/$raw';
+      final verifyMatch = RegExp(r'^/verify/([^/?#]+)').firstMatch(clean);
+      if (verifyMatch != null) {
+        return (isBorrowerPortal: true, caseId: verifyMatch.group(1));
+      }
+      if (clean == '/borrower' || clean.startsWith('/borrower?')) {
+        return (isBorrowerPortal: true, caseId: null);
       }
     }
-    final path = Uri.base.path;
-    if (path.isNotEmpty) {
-      final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(path);
-      if (match != null) {
-        return match.group(1);
-      }
-    }
-    return null;
+    return (isBorrowerPortal: false, caseId: null);
   }
 
   @override
   Widget build(BuildContext context) {
-    final directCaseId = extractVerifyCaseId();
+    final initialRoute = extractBorrowerRoute();
 
     return MaterialApp(
       title: 'ProofRail — Lender Command Center',
@@ -94,19 +91,26 @@ class ProofRailLenderApp extends StatelessWidget {
         final name = settings.name;
         if (name != null) {
           final clean = name.startsWith('/#') ? name.substring(2) : name;
-          final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(clean);
+          final normalized = clean.startsWith('/') ? clean : '/$clean';
+          final match = RegExp(r'^/verify/([^/?#]+)').firstMatch(normalized);
           if (match != null) {
             final caseId = match.group(1)!;
             return MaterialPageRoute(
-              builder: (_) => MobileBorrowerScreen(caseId: caseId),
+              builder: (_) => BorrowerPortalScreen(caseId: caseId),
+              settings: settings,
+            );
+          }
+          if (normalized == '/borrower' || normalized.startsWith('/borrower?')) {
+            return MaterialPageRoute(
+              builder: (_) => const BorrowerPortalScreen(),
               settings: settings,
             );
           }
         }
         return null;
       },
-      home: directCaseId != null
-          ? MobileBorrowerScreen(caseId: directCaseId)
+      home: initialRoute.isBorrowerPortal
+          ? BorrowerPortalScreen(caseId: initialRoute.caseId)
           : const WorkspaceShell(),
     );
   }

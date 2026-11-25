@@ -381,7 +381,7 @@ class _CreateCaseDialogState extends State<CreateCaseDialog> {
                     SnackBar(
                       content: Text(
                         'Case ID copied to clipboard',
-                        style: AppTypography.mono(fontSize: 12),
+                        style: AppTypography.mono(fontSize: 12, color: Colors.white),
                       ),
                       duration: const Duration(seconds: 2),
                     ),
