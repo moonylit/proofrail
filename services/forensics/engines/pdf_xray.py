@@ -97,6 +97,73 @@ def scan_incremental_revisions(pdf_bytes: bytes) -> Dict[str, Any]:
     }
 
 
+BANK_STATEMENT_KEYWORDS = [
+    "opening balance",
+    "closing balance",
+    "account",
+    "statement",
+    "balance",
+    "ifsc",
+    "branch",
+    "debit",
+    "credit",
+    "withdrawal",
+    "deposit",
+    "txn",
+    "transaction",
+    "bank",
+    "upi",
+    "neft",
+    "rtgs",
+    "imps",
+    "cheque",
+    "inr",
+    "cr",
+    "dr",
+]
+
+
+def validate_bank_statement_document(doc: fitz.Document, parsed_row_count: int) -> Dict[str, Any]:
+    """
+    Validate whether an uploaded PDF is an actual digital bank statement rather than
+    unrelated slides/notes/resumes or an image-only scan with zero selectable text.
+    """
+    max_pages = min(len(doc), 5)
+    text_chunks: List[str] = []
+    for idx in range(max_pages):
+        text_chunks.append(doc[idx].get_text("text") or "")
+
+    full_text = "\n".join(text_chunks)
+    total_text_chars = len(re.sub(r"\s+", "", full_text))
+    lower_text = full_text.lower()
+
+    matched_keywords: List[str] = []
+    for kw in BANK_STATEMENT_KEYWORDS:
+        pattern = r"\b" + re.escape(kw) + r"\b"
+        if re.search(pattern, lower_text):
+            matched_keywords.append(kw)
+
+    bank_keyword_hits = len(matched_keywords)
+
+    # 3-case document classification
+    if parsed_row_count >= 1 or bank_keyword_hits >= 4:
+        is_valid = True
+        issue = None
+    elif total_text_chars < 40 and parsed_row_count == 0:
+        is_valid = False
+        issue = "SCANNED_IMAGE_ONLY"
+    else:
+        is_valid = False
+        issue = "NOT_A_BANK_STATEMENT"
+
+    return {
+        "is_valid_bank_statement": is_valid,
+        "document_type_issue": issue,
+        "total_text_chars": total_text_chars,
+        "bank_keyword_hits": bank_keyword_hits,
+    }
+
+
 def detect_whiteouts_and_overlaps(doc: fitz.Document) -> Tuple[List[Dict[str, Any]], bool]:
     """
     Detect opaque white/light-filled rectangles placed over/behind monetary text spans,
@@ -447,24 +514,89 @@ def analyze_pdf_document(
 
     annotated_png_data_url = render_annotated_page_png(doc, target_page, annotations, matrix_scale=2.2)
 
-    # Cross-document identity & circular cashflow analysis
+    # Cross-document identity, bank statement structure gate & circular cashflow
     account_holder_name = extract_account_holder_from_pdf(effective_bytes)
-    cashflow_analysis = analyze_cashflow_graph(math_result.get("balance_rows", []))
+    balance_rows = math_result.get("balance_rows", [])
+    parsed_row_count = len(balance_rows)
+    doc_validation = validate_bank_statement_document(doc, parsed_row_count)
+    cashflow_analysis = analyze_cashflow_graph(balance_rows)
 
-    # Calculate risk score (0 - 100) and plain-English reasons
-    risk_score = 0.0
+    # Build authoritative risk signals where sum(points) (capped at 100) == risk_score
+    pdf_signals: List[Dict[str, Any]] = []
     reasons: List[str] = []
 
+    if not doc_validation["is_valid_bank_statement"]:
+        issue = doc_validation["document_type_issue"]
+        if issue == "NOT_A_BANK_STATEMENT":
+            title = "Invalid Document Type — Not a Bank Statement"
+            detail = (
+                "No bank statement headers, account fields, or transaction ledger rows were detected "
+                "in this PDF (0 transactions found)."
+            )
+            pdf_signals.append({
+                "code": "INVALID_DOCUMENT_TYPE",
+                "title": title,
+                "detail": detail,
+                "points": 85.0,
+                "severity": "block",
+            })
+            reasons.append(f"{title}: {detail}")
+        elif issue == "SCANNED_IMAGE_ONLY":
+            title = "Unverifiable Scanned / Image-Only PDF"
+            detail = (
+                "This PDF contains no selectable text layer. Only original digital bank statements "
+                "can be verified automatically."
+            )
+            pdf_signals.append({
+                "code": "SCANNED_IMAGE_ONLY",
+                "title": title,
+                "detail": detail,
+                "points": 45.0,
+                "severity": "flag",
+            })
+            reasons.append(f"{title}: {detail}")
+
     if not meta_result["passed"]:
-        risk_score += 40.0
+        creator = raw_metadata.get("creator", "None")
+        producer = meta_result["producer"]
+        tool_desc = f"{producer} ({creator})" if creator != "None" else producer
+        pdf_signals.append({
+            "code": "SUSPICIOUS_PDF_PRODUCER",
+            "title": "Editing Software Fingerprint",
+            "detail": f"Statement metadata indicates editing software: {tool_desc}.",
+            "points": 20.0,
+            "severity": "flag",
+        })
         reasons.extend(meta_result["flags"])
 
     if font_outliers:
-        risk_score += min(len(font_outliers) * 25.0, 45.0)
+        font_pts = round(min(len(font_outliers) * 25.0, 45.0), 1)
+        first = font_outliers[0]
+        font_detail = (
+            f'Text "{first["text"]}" on page {first["page"]} uses mismatched font '
+            f'{first["font_name"]} ({first["font_size"]}pt) instead of dominant font {dominant_font}.'
+        )
+        pdf_signals.append({
+            "code": "FONT_OUTLIER",
+            "title": f"Font Substitution Detected ({len(font_outliers)} span(s))",
+            "detail": font_detail,
+            "points": font_pts,
+            "severity": "flag",
+        })
         reasons.append(f"Detected {len(font_outliers)} numeric font outlier(s) differing from {dominant_font}")
 
     if not math_result["math_passed"]:
-        risk_score += 50.0
+        first_math_detail = next(
+            (mb["detail"] for mb in math_result.get("flagged_bboxes", []) if mb.get("detail")),
+            f"Running balance arithmetic failed on {math_result['failed_rows']} row(s).",
+        )
+        pdf_signals.append({
+            "code": "MATH_VIOLATION",
+            "title": f"Running Balance Math Failed ({math_result['failed_rows']} row(s))",
+            "detail": first_math_detail,
+            "points": 50.0,
+            "severity": "block",
+        })
         reasons.append(
             f"Balance math audit failed on {math_result['failed_rows']} row(s) (Max discrepancy: INR {math_result['max_discrepancy']:,.2f})"
         )
@@ -473,24 +605,51 @@ def analyze_pdf_document(
                 reasons.append(mb["detail"])
 
     if inc_result["incremental_edits_detected"]:
-        risk_score += 35.0
+        pdf_signals.append({
+            "code": "INCREMENTAL_REVISION",
+            "title": "Incremental PDF Edit Detected",
+            "detail": f"File contains {inc_result['eof_count']} save revisions (%%EOF markers), typical of post-export tampering.",
+            "points": 25.0,
+            "severity": "block",
+        })
         reasons.extend(inc_result["flags"])
 
     if whiteout_detected:
-        risk_score += 45.0
         first_detail = whiteout_bboxes[0].get("detail", "") if whiteout_bboxes else ""
+        first_page = whiteout_bboxes[0].get("page", 1) if whiteout_bboxes else 1
+        pdf_signals.append({
+            "code": "WHITEOUT_DETECTED",
+            "title": f"Whiteout Cover-Up Detected (Page {first_page})",
+            "detail": first_detail or f"Opaque white rectangle covers underlying numeric text ({len(whiteout_bboxes)} layer(s)).",
+            "points": 35.0,
+            "severity": "block",
+        })
         reasons.append(
             f"Whiteout / hidden text layer detected covering numeric values ({len(whiteout_bboxes)} layers). {first_detail}".strip()
         )
 
     if cashflow_analysis["verdict"] == "CIRCULAR_FRAUD":
-        risk_score += 45.0
-        reasons.extend(cashflow_analysis.get("reasons", []))
+        cf_reasons = cashflow_analysis.get("reasons", [])
+        pdf_signals.append({
+            "code": "CIRCULAR_CASHFLOW_FRAUD",
+            "title": "Circular Round-Tripping Fraud Detected",
+            "detail": cf_reasons[0] if cf_reasons else "Circular transfers artificially inflate account activity.",
+            "points": 45.0,
+            "severity": "block",
+        })
+        reasons.extend(cf_reasons)
     elif cashflow_analysis["verdict"] == "SUSPICIOUS":
-        risk_score += 25.0
-        reasons.extend(cashflow_analysis.get("reasons", []))
+        cf_reasons = cashflow_analysis.get("reasons", [])
+        pdf_signals.append({
+            "code": "SUSPICIOUS_CASHFLOW_ANOMALY",
+            "title": "Suspicious Cashflow Pattern",
+            "detail": cf_reasons[0] if cf_reasons else "Unusual round-number or end-of-month balance inflation.",
+            "points": 25.0,
+            "severity": "flag",
+        })
+        reasons.extend(cf_reasons)
 
-    risk_score = min(round(risk_score, 1), 100.0)
+    risk_score = min(round(sum(sig["points"] for sig in pdf_signals), 1), 100.0)
 
     # Determine verdict
     has_tampering = (
@@ -499,12 +658,18 @@ def analyze_pdf_document(
         or inc_result["incremental_edits_detected"]
         or whiteout_detected
         or cashflow_analysis["verdict"] == "CIRCULAR_FRAUD"
+        or doc_validation["document_type_issue"] == "NOT_A_BANK_STATEMENT"
     )
 
-    if risk_score >= 60.0 or has_tampering:
+    if doc_validation["document_type_issue"] == "NOT_A_BANK_STATEMENT" or risk_score >= 60.0 or has_tampering:
         verdict = "BLOCK"
         tampering_detected = True
-    elif risk_score >= 20.0 or not meta_result["passed"] or cashflow_analysis["verdict"] == "SUSPICIOUS":
+    elif (
+        doc_validation["document_type_issue"] == "SCANNED_IMAGE_ONLY"
+        or risk_score >= 20.0
+        or not meta_result["passed"]
+        or cashflow_analysis["verdict"] == "SUSPICIOUS"
+    ):
         verdict = "FLAG"
         tampering_detected = True
     else:
@@ -516,12 +681,17 @@ def analyze_pdf_document(
         "file_name": file_name,
         "sha256": sha256_hash,
         "tampering_detected": tampering_detected,
+        "is_valid_bank_statement": doc_validation["is_valid_bank_statement"],
+        "document_type_issue": doc_validation["document_type_issue"],
+        "total_text_chars": doc_validation["total_text_chars"],
+        "bank_keyword_hits": doc_validation["bank_keyword_hits"],
+        "pdf_signals": pdf_signals,
         "producer_check_passed": meta_result["passed"],
         "pdf_producer": meta_result["producer"],
         "font_outliers": font_outliers,
         "math_audit_passed": math_result["math_passed"],
         "failed_rows": math_result["failed_rows"],
-        "balance_rows": math_result["balance_rows"],
+        "balance_rows": balance_rows,
         "annotated_pages": [annotated_png_data_url],
         "annotations": annotations,
         "risk_score": risk_score,
@@ -536,5 +706,5 @@ def analyze_pdf_document(
         "raw_metadata": raw_metadata,
         "fonts_detected": fonts_detected,
         "page_count": len(doc),
-        "parsed_row_count": len(math_result.get("balance_rows", [])),
+        "parsed_row_count": parsed_row_count,
     }

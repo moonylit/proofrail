@@ -464,5 +464,98 @@ def test_pdf_raw_metadata_and_font_counts(sample_files):
     # Counts
     assert report["page_count"] >= 1
     assert report["parsed_row_count"] >= 1
+    assert report["is_valid_bank_statement"] is True
+    assert report["document_type_issue"] is None
+    assert report["pdf_signals"] == []
+    assert report["risk_score"] == 0.0
+
+
+def test_non_bank_document_blocked_with_aligned_points(sample_files):
+    """Verify non-bank PDFs (e.g. lecture slides) fail validation gate cleanly with aligned signal points."""
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(
+        fitz.Point(72, 100),
+        "Java Iterators & List Iterators\n"
+        "An Iterator allows forward traversal over Collection elements.\n"
+        "ListIterator supports bidirectional traversal with previous() and next() methods.",
+        fontsize=12,
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-non-bank-doc"},
+        files={"file": ("java_notes.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["is_valid_bank_statement"] is False
+    assert report["document_type_issue"] == "NOT_A_BANK_STATEMENT"
+    assert report["parsed_row_count"] == 0
+    assert report["verdict"] == "BLOCK"
+    assert report["risk_score"] >= 85.0
+    signals = report["pdf_signals"]
+    assert len(signals) >= 1
+    assert signals[0]["code"] == "INVALID_DOCUMENT_TYPE"
+    assert signals[0]["points"] == 85.0
+    assert min(round(sum(s["points"] for s in signals), 1), 100.0) == report["risk_score"]
+
+
+def test_scanned_image_only_pdf_flagged():
+    """Verify image-only PDFs with no selectable text are flagged as SCANNED_IMAGE_ONLY."""
+    import fitz
+
+    img = Image.new("RGB", (400, 300), color=(245, 245, 245))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_image(fitz.Rect(20, 20, 380, 280), stream=buf.getvalue())
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-scanned-only"},
+        files={"file": ("scan.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["is_valid_bank_statement"] is False
+    assert report["document_type_issue"] == "SCANNED_IMAGE_ONLY"
+    assert report["verdict"] == "FLAG"
+    assert report["risk_score"] == 45.0
+    assert min(round(sum(s["points"] for s in report["pdf_signals"]), 1), 100.0) == report["risk_score"]
+
+
+def test_ilovepdf_metadata_points_match_risk_score(sample_files):
+    """Verify producer-only metadata flag assigns exact +20 pts matching risk_score 20.0."""
+    import fitz
+
+    doc = fitz.open(sample_files["clean_pdf"])
+    doc.set_metadata({"producer": "iLovePDF PDF Editor", "creator": "Clean Generator"})
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    response = client.post(
+        "/internal/analyze/pdf",
+        data={"case_id": "test-meta-only"},
+        files={"file": ("clean_ilovepdf.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert response.status_code == 200
+    report = response.json()
+
+    assert report["is_valid_bank_statement"] is True
+    assert report["verdict"] == "FLAG"
+    assert report["risk_score"] == 20.0
+    assert len(report["pdf_signals"]) == 1
+    assert report["pdf_signals"][0]["points"] == 20.0
 
 

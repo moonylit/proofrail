@@ -12,8 +12,27 @@ pub fn evaluate_case_with_policy(
     let mut is_block = false;
     let mut is_flag = false;
 
-    // 1. Bank statement math violations
+    // 1. Bank statement math violations & validation gate
     if let Some(pdf) = pdf_report {
+        if pdf.is_valid_bank_statement == Some(false) {
+            let issue = pdf.document_type_issue.as_deref().unwrap_or("NOT_A_BANK_STATEMENT");
+            if issue == "SCANNED_IMAGE_ONLY" {
+                score_breakdown.push(ScoreSignal {
+                    signal: "SCANNED_IMAGE_ONLY".to_string(),
+                    points: 45.0,
+                    detail: "This PDF contains no selectable text layer. Only original digital bank statements can be verified automatically.".to_string(),
+                });
+                is_flag = true;
+            } else {
+                score_breakdown.push(ScoreSignal {
+                    signal: "INVALID_DOCUMENT_TYPE".to_string(),
+                    points: 85.0,
+                    detail: "No bank statement headers, account fields, or transaction ledger rows were detected in this PDF (0 transactions found).".to_string(),
+                });
+                is_block = true;
+            }
+        }
+
         let math_violations = pdf.balance_rows.iter().filter(|r| !r.is_math_valid).count();
         if !pdf.math_audit_passed || math_violations > 0 {
             score_breakdown.push(ScoreSignal {
@@ -394,6 +413,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -432,6 +456,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -470,6 +499,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -508,6 +542,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -564,6 +603,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -623,6 +667,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -670,6 +719,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };
@@ -724,6 +778,11 @@ mod tests {
             fonts_detected: None,
             page_count: None,
             parsed_row_count: None,
+            is_valid_bank_statement: None,
+            document_type_issue: None,
+            total_text_chars: None,
+            bank_keyword_hits: None,
+            pdf_signals: None,
             failed_rows: None,
             annotations: None,
         };

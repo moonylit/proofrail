@@ -122,31 +122,42 @@ export function CaseDetailPage() {
     return Math.max(pdf.failed_rows ?? 0, rowFailures);
   }, [loanCase]);
 
-  const tamperSignalsCount = useMemo(() => {
-    const pdf = loanCase?.pdf_report;
-    if (!pdf) return 0;
-    let count = 0;
-    if (pdf.whiteout_detected) count += 1;
-    count += pdf.font_outliers.length;
-    if (pdf.incremental_edits_detected) count += 1;
-    if (!pdf.producer_check_passed) count += 1;
-    if (pdf.cashflow_analysis?.verdict && pdf.cashflow_analysis.verdict !== 'CLEAN') count += 1;
-    if (pdf.repeat_submission) count += 1;
-    return count;
-  }, [loanCase]);
-
   const pdfBlockReasons = useMemo((): PlainFraudReason[] => {
     if (!loanCase?.pdf_report) return [];
     const pdf = loanCase.pdf_report;
+
+    if (pdf.pdf_signals && pdf.pdf_signals.length > 0) {
+      return pdf.pdf_signals.map((sig) => ({
+        points: sig.points,
+        title: sig.title,
+        detail: sig.detail,
+        severity: sig.severity === 'block' ? 'block' : 'flag',
+      }));
+    }
+
     const list: PlainFraudReason[] = [];
 
     const pointsForSignal = (code: string): number | undefined =>
       loanCase.score_breakdown?.find((s) => s.signal === code)?.points;
 
+    if (pdf.is_valid_bank_statement === false) {
+      const isScan = pdf.document_type_issue === 'SCANNED_IMAGE_ONLY';
+      list.push({
+        points: isScan ? 45 : 85,
+        title: isScan
+          ? 'Unverifiable Scanned / Image-Only PDF'
+          : 'Invalid Document Type — Not a Bank Statement',
+        detail: isScan
+          ? 'This PDF contains no selectable text layer. Only original digital bank statements can be verified automatically.'
+          : 'No bank statement headers, account fields, or transaction ledger rows were detected in this PDF (0 transactions found).',
+        severity: isScan ? 'flag' : 'block',
+      });
+    }
+
     if (pdf.whiteout_detected) {
       const whiteoutAnn = pdf.annotations?.find((a) => a.type === 'WHITEOUT');
       list.push({
-        points: pointsForSignal('PDF_STRUCTURAL_TAMPERING') ?? 30,
+        points: pointsForSignal('PDF_STRUCTURAL_TAMPERING') ?? 35,
         title: `Whiteout Cover-Up Detected (Page ${whiteoutAnn?.page ?? 1})`,
         detail:
           whiteoutAnn?.detail ||
@@ -162,7 +173,7 @@ export function CaseDetailPage() {
         ? `Row ${badRow.row_index + 1} (${badRow.description || badRow.date}): Opening ${formatInr(badRow.previous_balance)} ${badRow.transaction_type === 'CREDIT' ? '+' : '-'} ${formatInr(badRow.amount)} should equal ${formatInr(badRow.calculated_balance)}, but statement shows ${formatInr(badRow.reported_balance)} (off by ${formatInr(badRow.discrepancy)}).`
         : `Running balance arithmetic failed on ${mathMismatchCount} row(s).`;
       list.push({
-        points: pointsForSignal('MATH_VIOLATION') ?? 35,
+        points: pointsForSignal('MATH_VIOLATION') ?? 50,
         title: `Running Balance Math Failed (${mathMismatchCount} mismatch row${mathMismatchCount === 1 ? '' : 's'})`,
         detail: mathDetail,
         severity: 'block',
@@ -214,7 +225,7 @@ export function CaseDetailPage() {
         points:
           pointsForSignal('CIRCULAR_CASHFLOW_FRAUD') ??
           pointsForSignal('SUSPICIOUS_CASHFLOW_ANOMALY') ??
-          30,
+          25,
         title: `Cashflow Anomaly (${pdf.cashflow_analysis.verdict})`,
         detail:
           pdf.cashflow_analysis.reasons[0] ||
@@ -225,6 +236,8 @@ export function CaseDetailPage() {
 
     return list;
   }, [loanCase, mathMismatchCount]);
+
+  const tamperSignalsCount = pdfBlockReasons.length;
 
   const compositeReasons = useMemo(() => {
     if (!loanCase) return [];
@@ -524,6 +537,36 @@ export function CaseDetailPage() {
                   />
                 ) : (
                   <div className="space-y-6">
+                    {pdf.is_valid_bank_statement === false && (
+                      <div
+                        className={`rounded-xl border p-4 text-sm ${
+                          pdf.document_type_issue === 'NOT_A_BANK_STATEMENT'
+                            ? 'border-red-300 bg-red-50 text-red-950'
+                            : 'border-amber-300 bg-amber-50 text-amber-950'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 font-semibold">
+                          <ShieldAlert
+                            className={`h-5 w-5 ${
+                              pdf.document_type_issue === 'NOT_A_BANK_STATEMENT'
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                            }`}
+                          />
+                          <span>
+                            {pdf.document_type_issue === 'NOT_A_BANK_STATEMENT'
+                              ? 'Invalid Document Submitted — Not a Bank Statement (Blocked)'
+                              : 'Unverifiable Scanned / Image-Only PDF (Review Required)'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs opacity-90">
+                          {pdf.document_type_issue === 'NOT_A_BANK_STATEMENT'
+                            ? 'A non-bank PDF was uploaded. No bank statement headers, account fields, or transaction ledger rows were detected.'
+                            : 'This PDF has no selectable text layer. Only original digital bank statements can be verified automatically.'}
+                        </p>
+                      </div>
+                    )}
+
                     {/* 4 Fixed Top KPI Cards */}
                     <div className="grid gap-4 sm:grid-cols-4">
                       <MetricBox

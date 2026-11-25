@@ -143,6 +143,15 @@ pub struct CrossDocConsistency {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PdfSignal {
+    pub code: String,
+    pub title: String,
+    pub detail: String,
+    pub points: f64,
+    pub severity: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdfAnnotation {
     pub id: i64,
     #[serde(rename = "type")]
@@ -216,6 +225,21 @@ pub struct ForensicPdfReport {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parsed_row_count: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_valid_bank_statement: Option<bool>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type_issue: Option<String>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_text_chars: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank_keyword_hits: Option<i64>,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_signals: Option<Vec<PdfSignal>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

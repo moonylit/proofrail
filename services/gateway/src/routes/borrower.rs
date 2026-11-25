@@ -129,9 +129,21 @@ pub async fn upload_bank_pdf(
         report.matched_case_ids = Some(matched_cases.clone());
         let reason_msg = format!("REPEAT DOCUMENT HASH DETECTED ACROSS PRIOR CASE {}", matched_cases.join(", "));
         if let Some(ref mut reasons) = report.reasons {
-            reasons.push(reason_msg);
+            reasons.push(reason_msg.clone());
         } else {
-            report.reasons = Some(vec![reason_msg]);
+            report.reasons = Some(vec![reason_msg.clone()]);
+        }
+        let dup_signal = PdfSignal {
+            code: "DUPLICATE_CROSS_CASE_HASH".to_string(),
+            title: "Duplicate Document Hash Detected".to_string(),
+            detail: reason_msg,
+            points: 60.0,
+            severity: "block".to_string(),
+        };
+        if let Some(ref mut sigs) = report.pdf_signals {
+            sigs.push(dup_signal);
+            let sum: f64 = sigs.iter().map(|s| s.points).sum();
+            report.risk_score = (sum.min(100.0) * 10.0).round() / 10.0;
         }
     }
 

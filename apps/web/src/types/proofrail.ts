@@ -90,6 +90,14 @@ export interface FontDetected {
   count: number;
 }
 
+export interface PdfSignal {
+  code: string;
+  title: string;
+  detail: string;
+  points: number;
+  severity: string;
+}
+
 export interface PdfAnnotation {
   id: number;
   type: string;
@@ -128,6 +136,11 @@ export interface ForensicPdfReport {
   fonts_detected?: FontDetected[] | null;
   page_count?: number | null;
   parsed_row_count?: number | null;
+  is_valid_bank_statement?: boolean | null;
+  document_type_issue?: string | null;
+  total_text_chars?: number | null;
+  bank_keyword_hits?: number | null;
+  pdf_signals?: PdfSignal[] | null;
 }
 
 export interface LivenessReport {
