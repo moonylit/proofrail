@@ -11,10 +11,10 @@
 
 .EXAMPLE
     .\scripts\dev.ps1                      # Start all services & open Dashboard in browser
-    .\scripts\dev.ps1 -RebuildWeb          # Rebuild Flutter Web and launch
-    .\scripts\dev.ps1 -DevMode             # Run Flutter Dashboard in hot-reload debug mode
+    .\scripts\dev.ps1 -RebuildWeb          # Rebuild React Web bundle and launch
+    .\scripts\dev.ps1 -DevMode             # Run Vite React dev server with HMR on :5173
     .\scripts\dev.ps1 -Action stop         # Stop background services
-    .\scripts\dev.ps1 -Action test         # Run unit tests across all 4 languages
+    .\scripts\dev.ps1 -Action test         # Run unit & build checks across all 4 layers
     .\scripts\dev.ps1 -Action verify       # Run live E2E pipeline verification suite
     .\scripts\dev.ps1 -Action status       # Check service health and port statuses
 #>
@@ -51,15 +51,14 @@ if (-not (Test-Path $CargoExe)) {
     $CargoExe = (Get-Command cargo.exe -ErrorAction SilentlyContinue).Source
 }
 
-$FlutterExe = "C:\src\flutter\bin\flutter.bat"
-if (-not (Test-Path $FlutterExe)) {
-    $FlutterCmd = Get-Command flutter.bat -ErrorAction SilentlyContinue
-    if ($FlutterCmd) { $FlutterExe = $FlutterCmd.Source }
+$NpmExe = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
+if (-not $NpmExe) {
+    $NpmExe = (Get-Command npm -ErrorAction SilentlyContinue).Source
 }
 
 # Resolve Gateway binary (pre-built or cargo run)
 $GatewayTarget = Join-Path $RootDir "services\gateway\target\debug\proofrail-gateway.exe"
-$WebIndexFile = Join-Path $RootDir "apps\lender_dashboard\build\web\index.html"
+$WebIndexFile = Join-Path $RootDir "apps\web\dist\index.html"
 
 # Handle switch flags mapped to actions
 if ($Stop)     { $Action = "stop" }
@@ -168,17 +167,25 @@ function Get-ProofRailStatus {
     Write-Host ""
 }
 
-function Build-FlutterWeb {
-    Write-Banner "Building Flutter Web Dashboard & Borrower Portal" "Cyan"
-    Push-Location (Join-Path $RootDir "apps\lender_dashboard")
+function Build-WebFrontend {
+    Write-Banner "Building React + Vite Web Console & Borrower Portal" "Cyan"
+    Push-Location (Join-Path $RootDir "apps\web")
     try {
-        Write-Step "INFO" "Executing: flutter build web --no-tree-shake-icons" "Cyan"
-        & $FlutterExe build web --no-tree-shake-icons
+        if (-not (Test-Path "node_modules")) {
+            Write-Step "INFO" "Installing npm dependencies..." "Cyan"
+            & $NpmExe install
+            if ($LASTEXITCODE -ne 0) {
+                Write-Step "FAIL" "npm install failed." "Red"
+                exit 1
+            }
+        }
+        Write-Step "INFO" "Executing: npm run build" "Cyan"
+        & $NpmExe run build
         if ($LASTEXITCODE -ne 0) {
-            Write-Step "FAIL" "Flutter web build failed." "Red"
+            Write-Step "FAIL" "React web build failed." "Red"
             exit 1
         }
-        Write-Step "OK" "Flutter web bundle built successfully." "Green"
+        Write-Step "OK" "React web bundle built cleanly (apps/web/dist)." "Green"
     } finally {
         Pop-Location
     }
@@ -187,9 +194,9 @@ function Build-FlutterWeb {
 function Start-ProofRailServices {
     Write-Banner "Starting ProofRail Development Environment" "Cyan"
 
-    # Step 1: Ensure Flutter Web is built for single-port serving
+    # Step 1: Ensure React Web bundle is built for single-port serving
     if ($RebuildWeb -or (-not (Test-Path $WebIndexFile))) {
-        Build-FlutterWeb
+        Build-WebFrontend
     }
 
     # Step 2: Check or start Python Forensics Worker
@@ -262,7 +269,8 @@ function Start-ProofRailServices {
     Write-Host "  * Host LAN IP              : " -NoNewline; Write-Host $lanIp -ForegroundColor Yellow
     Write-Host "  * Lender Web Dashboard     : " -NoNewline; Write-Host "http://127.0.0.1:4000" -ForegroundColor Cyan
     Write-Host "  * LAN Lender Dashboard     : " -NoNewline; Write-Host $lanUrl -ForegroundColor Cyan
-    Write-Host "  * Mobile Borrower Portal   : " -NoNewline; Write-Host "$lanUrl/#/verify/<case_id>" -ForegroundColor Cyan
+    Write-Host "  * Borrower Portal (Entry)  : " -NoNewline; Write-Host "$lanUrl/borrower" -ForegroundColor Cyan
+    Write-Host "  * Mobile Borrower Portal   : " -NoNewline; Write-Host "$lanUrl/verify/<case_id>" -ForegroundColor Cyan
     Write-Host "  * Download Borrower APK    : " -NoNewline; Write-Host "$lanUrl/download/borrower.apk" -ForegroundColor Cyan
     Write-Host "  * Forensics Worker API     : " -NoNewline; Write-Host "http://127.0.0.1:8000/docs" -ForegroundColor DarkGray
     Write-Host "  * WebSocket Live Hub       : " -NoNewline; Write-Host "ws://127.0.0.1:4000/ws/feed" -ForegroundColor DarkGray
@@ -277,11 +285,11 @@ function Start-ProofRailServices {
         Start-Process "http://127.0.0.1:4000"
     }
 
-    # Optional Flutter Desktop DevMode launch
+    # Optional Vite DevMode launch
     if ($DevMode) {
-        Write-Banner "Launching Flutter Lender Dashboard in Hot-Reload DevMode" "Magenta"
-        $DashboardDir = Join-Path $RootDir "apps\lender_dashboard"
-        Start-Process -FilePath $FlutterExe -ArgumentList "run", "-d", "windows" -WorkingDirectory $DashboardDir
+        Write-Banner "Launching Vite React Dev Server on :5173" "Magenta"
+        $WebDir = Join-Path $RootDir "apps\web"
+        Start-Process -FilePath $NpmExe -ArgumentList "run", "dev" -WorkingDirectory $WebDir
     }
 }
 
@@ -306,16 +314,21 @@ function Run-AllUnitTests {
     }
     Write-Step "OK" "Rust Gateway tests passed." "Green"
 
-    # 3. Flutter Lender Dashboard
-    Write-Host "`n[3/4] Flutter Lender Dashboard Tests (flutter test)..." -ForegroundColor Yellow
-    Push-Location "$RootDir\apps\lender_dashboard"
+    # 3. React Web Frontend
+    Write-Host "`n[3/4] React Web Frontend Check (lint + build)..." -ForegroundColor Yellow
+    Push-Location "$RootDir\apps\web"
     try {
-        & $FlutterExe test
+        & $NpmExe run lint
         if ($LASTEXITCODE -ne 0) {
-            Write-Step "FAIL" "Flutter dashboard tests failed." "Red"
+            Write-Step "FAIL" "Web frontend lint failed." "Red"
             exit 1
         }
-        Write-Step "OK" "Flutter Lender Dashboard tests passed." "Green"
+        & $NpmExe run build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Step "FAIL" "Web frontend build failed." "Red"
+            exit 1
+        }
+        Write-Step "OK" "React Web Frontend check passed." "Green"
     } finally {
         Pop-Location
     }

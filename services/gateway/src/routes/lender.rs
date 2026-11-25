@@ -61,7 +61,7 @@ pub async fn create_case(
     let created_at = now.to_rfc3339();
     let expires_at = (now + Duration::hours(24)).to_rfc3339();
 
-    let qr_url = format!("{}/#/verify/{}", state.lan_url, case_id);
+    let qr_url = format!("{}/verify/{}", state.lan_url, case_id);
     let qr_payload = QrPayload {
         gateway_url: state.lan_url.clone(),
         case_id: case_id.clone(),

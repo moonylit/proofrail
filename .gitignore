@@ -64,16 +64,14 @@ services/gateway/target/
 **/target/
 **/*.rs.bk
 
-# Dart & Flutter (Apps/Lender Dashboard)
-!apps/lender_dashboard/lib/
-.dart_tool/
-.packages
-.pub-cache/
-.pub/
-apps/lender_dashboard/build/
+# React + Vite Web Console (apps/web)
+!apps/web/src/lib/
+apps/web/node_modules/
+apps/web/dist/
+apps/web/.vite/
+node_modules/
+dist/
 **/build/
-.flutter-plugins
-.flutter-plugins-dependencies
 
 # Kotlin & Android (Apps/Borrower Android)
 .gradle/

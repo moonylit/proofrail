@@ -174,6 +174,12 @@ class BorrowerUnitTest {
         assertNotNull(parsed2)
         assertEquals("http://10.176.203.34:4000", parsed2!!.gatewayUrl)
         assertEquals("case-456", parsed2.caseId)
+
+        val urlWithTrailingSlash = "http://192.168.1.42:4000/verify/case-react-789/"
+        val parsed3 = QrPayloadParser.parse(urlWithTrailingSlash)
+        assertNotNull(parsed3)
+        assertEquals("http://192.168.1.42:4000", parsed3!!.gatewayUrl)
+        assertEquals("case-react-789", parsed3.caseId)
     }
 
     @Test

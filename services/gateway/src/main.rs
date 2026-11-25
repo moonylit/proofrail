@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::json;
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tracing::info;
 
 mod crypto;
@@ -140,13 +140,21 @@ pub fn create_router(state: AppState) -> Router {
         .nest_service("/uploads", ServeDir::new(&upload_dir));
 
     let web_candidates = [
-        PathBuf::from("apps/lender_dashboard/build/web"),
-        PathBuf::from("../apps/lender_dashboard/build/web"),
-        PathBuf::from("../../apps/lender_dashboard/build/web"),
+        PathBuf::from("apps/web/dist"),
+        PathBuf::from("../apps/web/dist"),
+        PathBuf::from("../../apps/web/dist"),
     ];
     if let Some(web_dir) = web_candidates.into_iter().find(|p| p.exists() && p.join("index.html").exists()) {
-        info!("Serving Flutter Web Dashboard and Borrower Portal from {:?}", web_dir);
-        router = router.fallback_service(ServeDir::new(web_dir).append_index_html_on_directories(true));
+        info!("Serving React Web Console and Borrower Portal from {:?}", web_dir);
+        let assets_dir = web_dir.join("assets");
+        if assets_dir.exists() {
+            router = router.nest_service("/assets", ServeDir::new(assets_dir));
+        }
+        let favicon_file = web_dir.join("favicon.svg");
+        if favicon_file.exists() {
+            router = router.route_service("/favicon.svg", ServeFile::new(favicon_file));
+        }
+        router = router.fallback_service(ServeFile::new(web_dir.join("index.html")));
     }
 
     router.layer(cors).with_state(state)
